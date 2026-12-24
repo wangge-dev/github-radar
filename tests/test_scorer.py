@@ -1,0 +1,149 @@
+import json
+import unittest
+from datetime import date, timedelta
+
+from config import DEFAULTS
+from scorer import score_repo
+
+
+TODAY = date(2026, 12, 24)
+
+
+def day(ago):
+    return (TODAY - timedelta(days=ago)).isoformat()
+
+
+def assess(mentions=(), old=None, **fields):
+    result = score_repo(fields, mentions, DEFAULTS | {"local_library_enabled":True}, old, TODAY)
+    result['scores'] = json.loads(result['score_breakdown_json'])
+    result['tracks'] = json.loads(result['tracks_json'])
+    return result
+
+
+class ScoringRules(unittest.TestCase):
+    def test_all_nine_and_full_score(self):
+        repo = dict(description='Excel automation for Codex. Example. Free to use.',
+                    stars_total=200, stars_1d=30, owner='OpenAI', trending_rank=2,
+                    pushed_at=day(2), has_win_installer=1, latest_release_tag='v1',
+                    license_spdx='MIT', manual=1)
+        result = assess(**repo)
+        self.assertEqual(result['score_total'], 100)
+        self.assertEqual([s['max'] for s in result['scores']], [25, 15, 15, 10, 10, 10, 5, 5, 5])
+        for row in result['scores']:
+            self.assertEqual(set(row), {'score', 'max', 'label', 'reason'})
+            self.assertTrue(row['reason'])
+            self.assertEqual(row['score'], row['max'])
+        self.assertEqual(result['tracks'], ['A_HOT', 'B_NICHE', 'MANUAL'])
+        self.assertIn('验证', result['one_liner_zh'])
+        self.assertNotIn('description', result)
+
+    def test_heat_thresholds(self):
+        for stars, daily, weekly in [(999, 30, None), (1000, 80, 300), (4999, 80, 300),
+                                     (5000, 150, 600), (10000, 300, 1000), (50000, 500, None)]:
+            with self.subTest(stars=stars):
+                self.assertIn('A_HOT', assess(stars_total=stars, stars_1d=daily)['tracks'])
+                self.assertNotIn('A_HOT', assess(stars_total=stars, stars_1d=daily-1)['tracks'])
+                if weekly:
+                    self.assertIn('A_HOT', assess(stars_total=stars, stars_7d=weekly)['tracks'])
+                    self.assertNotIn('A_HOT', assess(stars_total=stars, stars_7d=weekly-1)['tracks'])
+        self.assertIn('A_HOT', assess(stars_total=115, stars_1d=15)['tracks'])
+        self.assertNotIn('A_HOT', assess(stars_total=115, stars_1d=14)['tracks'])
+        self.assertNotIn('A_HOT', assess(stars_total=99, stars_1d=50)['tracks'])
+        self.assertIn('A_HOT', assess(trending_rank=15)['tracks'])
+
+    def test_niche_and_priority(self):
+        for group, data in DEFAULTS['keyword_groups'].items():
+            with self.subTest(group=group):
+                text = data['keywords'][0].upper().replace(' ', '-')
+                scored = assess(description=text, stars_total=30, pushed_at=day(30))
+                self.assertEqual(scored['primary_category'], group)
+                self.assertEqual('B_NICHE' in scored['tracks'], data['priority'] in ('S', 'A'))
+                self.assertNotIn('B_NICHE', assess(description=text, pushed_at=day(31))['tracks'])
+        self.assertNotIn('B_NICHE', assess(description='excellent', pushed_at=day(0))['tracks'])
+        self.assertNotIn('B_NICHE', assess(description='excel', pushed_at=day(0), archived=1)['tracks'])
+
+    def test_blacklist_evidence_and_exceptions(self):
+        base = dict(description='Excel report automation for Codex', has_win_installer=1)
+        normal = assess(**base)
+        for text in ['翻墙', 'credential theft', '空壳广告库', 'requires 8xA100', '必须多卡 GPU']:
+            with self.subTest(text=text):
+                score = assess(**base, readme_excerpt=text)
+                self.assertEqual(score['score_total'], 0)
+                self.assertTrue(score['is_blocked'])
+                self.assertIn('硬拦截', score['penalty_reason'])
+        stale = assess(**base, pushed_at=day(181))
+        self.assertFalse(stale['is_blocked'])
+        self.assertTrue(assess(**base, pushed_at=day(181), readme_excerpt='无法运行')['is_blocked'])
+        self.assertFalse(assess(**base, pushed_at=day(180), readme_excerpt='无法运行')['is_blocked'])
+        self.assertFalse(assess(**base, readme_excerpt='Optional multi-GPU support')['is_blocked'])
+        soft = assess(**base, readme_excerpt='Awesome terminal theme')
+        self.assertFalse(soft['is_blocked'])
+        self.assertEqual(soft['score_total'], normal['score_total'] - 30)
+        self.assertIn('terminal theme', soft['penalty_reason'])
+        self.assertFalse(assess(description='awesome prompt library')['penalty_reason'])
+
+    def test_wakeup_requires_history_and_expires(self):
+        old = dict(enriched_at=day(1), latest_release_tag='v1.2')
+        for key in ['has_win_installer', 'has_cn_hint', 'has_skill_or_mcp']:
+            with self.subTest(key=key):
+                change = {key: 1}
+                self.assertNotIn('C_WAKEUP', assess(**change, old={'enriched_at': None})['tracks'])
+                self.assertIn('C_WAKEUP', assess(**change, old=old)['tracks'])
+                self.assertNotIn('C_WAKEUP', assess(**change, old=old | change)['tracks'])
+        self.assertIn('C_WAKEUP', assess(wakeup_date=day(6))['tracks'])
+        self.assertNotIn('C_WAKEUP', assess(wakeup_date=day(7))['tracks'])
+        self.assertEqual(assess(old=old, latest_release_tag='v2.0', stars_total=50000)['tracks'],
+                         ['A_HOT', 'C_WAKEUP'])
+        self.assertNotIn('C_WAKEUP', assess(old=old, latest_release_tag='v1.3')['tracks'])
+
+    def test_peer_dates_and_distinct_accounts(self):
+        old = dict(stars_total=100)
+        first = dict(article_date=day(6), account='甲')
+        second = dict(article_date=day(0), account='乙')
+        own = dict(article_date=day(2), account='丙', is_own_account=1)
+        result = assess([second, own, first], old=old, stars_total=100)
+        self.assertEqual(result['tracks'], ['C_WAKEUP', 'PEER_NEW'])
+        self.assertIn('+4 天', result['scores'][7]['reason'])
+        self.assertNotIn('C_WAKEUP', assess([first, first], old=old)['tracks'])
+        self.assertNotIn('C_WAKEUP', assess([first, own], old=old)['tracks'])
+        self.assertNotIn('C_WAKEUP', assess([first, second], old={'name': 'test'})['tracks'])
+        self.assertNotIn('PEER_NEW', assess([first | {'article_date': day(14)}, own])['tracks'])
+        self.assertEqual(assess([first], name='excel')['score_total'], 0)
+
+    def test_deploy_and_cost(self):
+        for tier, fields in [('A', dict(has_win_installer=True)), ('B', dict(has_mac_installer=True)),
+                             ('B', dict(has_skill_or_mcp=True)), ('C', dict(language='Python')),
+                             ('D', dict(signals='Docker compose')), ('E', dict(signals='requires multi-GPU'))]:
+            self.assertEqual(assess(**fields)['deploy_tier'], tier)
+        result = assess(license_spdx='NOASSERTION', readme_excerpt='付费 API，境外支付')
+        self.assertEqual(result['scores'][8]['score'], 0)
+        self.assertIn('境外支付', result['caveats'])
+        self.assertIn('许可证不明确', result['caveats'])
+
+    def test_output_is_a_test_proposal_and_matches_source(self):
+        result = assess(description='Background removal. Windows portable.', pushed_at=day(1))
+        self.assertIn('B_NICHE', result['tracks'])
+        self.assertIn('去背景', result['input_output'])
+        self.assertIn('建议验证', result['one_liner_zh'])
+        self.assertIn('透明瓶', result['test_material_hint'])
+
+    def test_profile_and_public_labels(self):
+        for kwargs in (dict(owner='Demo',name='DEMO'),dict(full_name='One/one')):
+            result = assess(description='Excel example automation',stars_total=20000,**kwargs)
+            self.assertEqual((result['is_blocked'],result['score_total'],result['penalty_reason']),
+                             (1,0,'个人主页 Profile 仓库，非独立开源工具'))
+        self.assertFalse(assess(owner='demo',name='demo-tools')['is_blocked'])
+        scores = assess(description='Excel automation')['scores']
+        self.assertEqual([s['label'] for s in scores], [
+            '场景需求匹配','成果可验证性','上手与部署门槛','热门场景加权','工作流复用能力',
+            '热度与增长势头','维护与版本活跃','关注度与时间差','协议与成本清晰度'])
+        self.assertEqual(scores[3]['reason'],'命中高频刚需场景')
+        self.assertIn('尚未发现文章记录',scores[7]['reason'])
+
+    def test_disabled_library_ignores_even_cached_mentions(self):
+        repo = dict(stars_total=3,description='Excel')
+        mention = dict(article_date=day(0), account='示例',is_own_account=1)
+        plain = score_repo(repo, [], DEFAULTS, today=TODAY)
+        self.assertEqual(plain,score_repo(repo,[mention],DEFAULTS,today=TODAY))
+        self.assertIn('常规 GitHub 公开项目',plain['score_breakdown_json'])
+        self.assertNotEqual(plain,score_repo(repo,[mention],DEFAULTS | {'local_library_enabled':True},today=TODAY))

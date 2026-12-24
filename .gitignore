@@ -1,0 +1,8 @@
+__pycache__/
+config.json
+data/
+exports/
+verification/
+*.pyc
+*.log
+*.sqlite3*

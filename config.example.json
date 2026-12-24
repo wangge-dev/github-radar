@@ -1,0 +1,140 @@
+{
+  "port": 8788,
+  "github_token": "",
+  "preset": "ai_general",
+  "local_library_enabled": false,
+  "wechat_library_db": "",
+  "wechat_library_articles_dir": "",
+  "own_account": "",
+  "peer_accounts": [],
+  "keyword_groups": {
+    "数据分析与办公自动化": {
+      "priority": "S",
+      "keywords": [
+        "excel",
+        "csv",
+        "pdf",
+        "ocr",
+        "invoice",
+        "table extraction",
+        "dashboard",
+        "data analysis"
+      ]
+    },
+    "自媒体与知识库": {
+      "priority": "S",
+      "keywords": [
+        "wechat",
+        "rss",
+        "obsidian",
+        "knowledge base",
+        "xiaohongshu",
+        "douyin",
+        "video transcription"
+      ]
+    },
+    "智能助手与工具": {
+      "priority": "S",
+      "keywords": [
+        "agent skills",
+        "codex skills",
+        "claude skills",
+        "mcp server",
+        "computer use",
+        "ai agent"
+      ]
+    },
+    "图像与设计": {
+      "priority": "S",
+      "keywords": [
+        "product photography",
+        "prompt library",
+        "poster",
+        "background removal",
+        "comfyui"
+      ]
+    },
+    "浏览器自动化与网页采集": {
+      "priority": "A",
+      "keywords": [
+        "browser automation",
+        "browser agent",
+        "browser skill",
+        "playwright",
+        "web extraction"
+      ]
+    },
+    "本地部署与成本优化": {
+      "priority": "B",
+      "keywords": [
+        "local-first",
+        "windows",
+        "portable",
+        "token usage",
+        "cost monitoring",
+        "local llm"
+      ]
+    },
+    "AI视频与内容素材": {
+      "priority": "B",
+      "keywords": [
+        "remotion",
+        "video workflow",
+        "subtitle",
+        "speech to text",
+        "product video"
+      ]
+    },
+    "搜索与研究": {
+      "priority": "A",
+      "keywords": [
+        "deep research",
+        "web search",
+        "rag",
+        "research assistant"
+      ]
+    }
+  },
+  "watch_owners": [
+    "openai",
+    "anthropics",
+    "microsoft",
+    "browser-use",
+    "langgenius",
+    "ollama"
+  ],
+  "hard_blacklist_keywords": [
+    "绕过风控",
+    "破解",
+    "翻墙",
+    "账号凭据窃取",
+    "灰产",
+    "外挂",
+    "credential stealer",
+    "credential theft",
+    "password stealer",
+    "bypass risk control",
+    "空壳广告库",
+    "仅广告无代码",
+    "requires multi-gpu",
+    "必须多卡",
+    "需要多卡 GPU"
+  ],
+  "soft_downgrade_keywords": [
+    "论文复现",
+    "paper reproduction",
+    "内核",
+    "linux kernel",
+    "编译器",
+    "compiler",
+    "安全运维",
+    "security operations",
+    "terminal theme",
+    "终端美化",
+    "娱乐游戏",
+    "video game",
+    "awesome",
+    "chat ui",
+    "chatgpt clone"
+  ]
+}

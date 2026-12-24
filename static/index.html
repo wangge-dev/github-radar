@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>开源仓库选品雷达</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="9"/><path d="M16 16 26 6M16 2v3M16 27v3M2 16h3M27 16h3"/><circle cx="16" cy="16" r="2" fill="currentColor"/><circle cx="10" cy="10" r="2" fill="currentColor"/></svg>开源仓库选品雷达</h1>
+      <div id="meta">正在读取本地数据…</div>
+    </div>
+    <div class="actions">
+      <div class="scan">
+        <button id="scan" class="primary" data-icon="refresh">立即扫描</button>
+        <button id="modes" class="primary" aria-label="选择扫描模式" title="选择扫描模式" popovertarget="choices" data-icon="down"></button>
+      </div>
+      <button id="add" data-icon="link">贴链接体检</button>
+      <button id="setup" data-icon="settings">设置与令牌</button>
+      <button id="folder" data-icon="folder">AI 导出目录</button>
+    </div>
+  </header>
+  <div id="choices" popover>
+    <button data-mode="quick">快速扫描</button>
+    <button data-mode="full">完整扫描</button>
+    <button data-mode="peers-only" hidden>仅扫描文章库</button>
+  </div>
+  <div id="progress" role="status" hidden></div>
+  <details id="warning" hidden><summary>上次扫描有未完成项，查看原因</summary><pre></pre></details>
+  <section id="kpis" aria-label="监测概况"></section>
+  <div class="filters">
+    <nav id="views" aria-label="仓库视图"></nav>
+    <div class="controls">
+      <select id="status" aria-label="仓库状态"><option value="">全部状态</option></select>
+      <select id="category" aria-label="赛道"><option value="">全部赛道</option></select>
+      <select id="deploy_tier" aria-label="上手门槛"><option value="">上手门槛</option></select>
+      <label class="search"><span data-icon="search"></span><input type="search" id="q" placeholder="搜索仓库或关键词" aria-label="搜索仓库或关键词"></label>
+      <select id="sort" aria-label="排序">
+        <option value="score">综合分优先</option><option value="stars_1d">日增优先</option>
+        <option value="stars_total">Star 优先</option><option value="recent">最近更新</option>
+      </select>
+      <button id="reset" class="text" data-icon="reset">重置</button>
+    </div>
+  </div>
+  <section id="weekly" hidden aria-label="本周精选">
+    <div class="weekIntro">
+      <div><h2>筛选逻辑</h2><p id="logic"></p></div>
+      <div class="actions">
+        <button id="copyWeek" data-icon="copy">复制 Markdown 周报</button>
+        <a class="download" href="/api/export/weekly" download="weekly_top5.md" data-icon="download">下载 .md</a>
+      </div>
+    </div>
+    <div id="picks"></div>
+  </section>
+  <div id="listing">
+  <div id="range" role="status"></div>
+  <div class="scroll">
+    <table id="repos">
+      <thead><tr><th>仓库与核心用途</th><th class="num">综合分</th><th>赛道与标签</th><th class="num">Star</th><th>上手门槛</th><th>来源与动态</th><th>快捷操作</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div id="empty" hidden></div>
+  </div>
+  <footer>
+    <div class="actions">
+      <span id="count"></span>
+      <button id="prev" disabled aria-label="上一页" data-icon="prev"></button>
+      <button id="next" disabled aria-label="下一页" data-icon="next"></button>
+    </div>
+  </footer>
+  </div>
+</main>
+<dialog id="paste" aria-labelledby="pasteTitle">
+  <form id="addForm">
+    <header><h2 id="pasteTitle">贴链接体检</h2><button type="button" class="close" data-icon="x" aria-label="关闭"></button></header>
+    <label>GitHub 仓库链接或仓库名<input required name="url" placeholder="https://github.com/owner/repo" autocomplete="off" autofocus></label>
+    <small>会联网读取仓库信息、版本和 README，完成后加入本地库。</small>
+    <div class="error" role="alert"></div>
+    <button class="primary">开始体检</button>
+  </form>
+</dialog>
+<dialog id="settings" aria-labelledby="settingsTitle">
+  <header><h2 id="settingsTitle">设置与令牌</h2><button class="close" data-icon="x" aria-label="关闭"></button></header>
+  <form id="configForm">
+    <label for="preset">场景预设模板</label>
+    <div class="line"><select name="preset" id="preset"></select><button type="button" id="applyPreset">加载模板</button></div>
+    <small id="description" role="status"></small>
+    <details id="keywords">
+      <summary>编辑赛道与关键词</summary>
+      <small>快速扫描搜索 S 组。完整扫描需要令牌。关键词用逗号分隔。</small>
+      <div id="groups"></div>
+      <button type="button" id="newGroup">添加赛道</button>
+    </details>
+    <label>关注作者（用逗号分隔）<textarea name="watch_owners" rows="2"></textarea></label>
+    <label>GitHub 令牌<input type="password" name="github_token" autocomplete="new-password" spellcheck="false"></label>
+    <small>留空保留原令牌。新令牌会写入本机配置文件，请勿分享该文件。</small>
+    <label>服务端口（重启后生效）<input name="port" type="number" min="1" max="65535" required class="num"></label>
+    <details id="library">
+      <summary>本地公众号 / 文章库对账 <span class="muted" id="libState"></span></summary>
+      <label class="toggle"><input name="local_library_enabled" type="checkbox">启用只读对账</label>
+      <div id="paths">
+        <label>SQLite 索引文件<input name="wechat_library_db" autocomplete="off"></label>
+        <label>Markdown 文章目录<input name="wechat_library_articles_dir" autocomplete="off"></label>
+        <label>我的账号<input name="own_account"></label>
+        <label>关注的账号（用逗号分隔）<textarea name="peer_accounts" rows="2"></textarea></label>
+        <small>保存后扫描文章库以同步记录。联网扫描会向 GitHub 查询候选仓库名。</small>
+      </div>
+    </details>
+    <details id="publishSettings">
+      <summary>标记已发布</summary>
+      <small>项目会退出综合推荐和本周精选，可在「全部」按状态找回。</small>
+      <div class="line"><input id="publishedName" aria-label="已发布的仓库名" placeholder="输入已收录的 owner/repo"><button type="button" id="markPublished">标记已发布</button></div>
+      <div id="pending"></div>
+    </details>
+    <div id="blocks"></div>
+    <div class="error" role="alert"></div>
+    <button class="primary">保存设置</button>
+  </form>
+  <section id="exports"></section>
+</dialog>
+<dialog id="drawer" aria-labelledby="repoTitle">
+  <header><h2 id="repoTitle">核对与决策</h2><button class="close" data-icon="x" aria-label="关闭"></button></header>
+  <div id="evidence"></div>
+  <form id="decision">
+    <div class="error" role="alert"></div>
+    <textarea name="note" rows="2" aria-label="我的备注" placeholder="写下待核对的问题或实测结果…"></textarea>
+    <div class="actions">
+      <select name="status" aria-label="仓库状态"></select>
+      <button class="primary">保存决定</button>
+      <button type="button" id="publish">标记已发布</button>
+      <button type="button" class="text" id="block"></button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,73 @@
+/* visual-design tokens — 与 tokens.json 保持一致。HTML/前端项目直接引入或复制到 :root。 */
+:root {
+  /* 底色与层级 */
+  --bg: #F5F3EE;
+  --surface: #FBFAF7;
+  --surface-2: #F0EDE6;
+  --border: #E4E0D6;
+  --border-strong: #D3CEC2;
+
+  /* 文字 */
+  --text: #1F1E1C;
+  --text-2: #55534E;
+  --text-3: #6B6862;
+
+  /* 主色：陶土橙（全页面只有它是“彩色强调”） */
+  --accent: #C96442;
+  --accent-hover: #B4573A;
+  --accent-text: #A3492D;
+  --accent-soft: #F3E4DA;
+
+  /* 语义色：只表达状态，不做装饰 */
+  --success: #4F7356;
+  --warning: #8C6420;
+  --danger: #B0463A;
+  --info: #506D89;
+
+  /* 图表 */
+  --chart-1: #C96442;
+  --chart-2: #6E8CA8;
+  --chart-3: #A88B6B;
+  --chart-4: #9A7E9A;
+  --chart-5: #8E9C7A;
+  --chart-6: #C7A35E;
+  --chart-plan: #DDD6CA;
+  --chart-grid: #ECE8E0;
+
+  /* 莫兰迪渐变：同色相两段式，一个视图只用一种做强调 */
+  --grad-clay: linear-gradient(135deg, #F6E9E0 0%, #EEDDD2 100%);
+  --grad-sand: linear-gradient(135deg, #F7F1E7 0%, #EFE6D8 100%);
+  --grad-mist: linear-gradient(135deg, #EEF1F4 0%, #E3E8EE 100%);
+  --grad-dusk: linear-gradient(135deg, #F4ECEB 0%, #EADFE2 100%);
+  --grad-page: linear-gradient(180deg, #F7F5F0 0%, #F2EFE8 100%);
+
+  /* 字体 */
+  --font-heading: "Source Serif 4", "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  --font-body: Inter, "PingFang SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  /* 字号 */
+  --fs-caption: 12px;
+  --fs-body-sm: 13px;
+  --fs-body: 14px;
+  --fs-h3: 16px;
+  --fs-h2: 20px;
+  --fs-h1: 28px;
+  --fs-display: 36px;
+  --fs-kpi: 28px;
+
+  /* 间距（只用这些） */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px;
+
+  --radius-sm: 6px; --radius-md: 10px; --radius-lg: 14px;
+  --shadow-card: 0 1px 2px rgba(31,30,28,.04), 0 0 0 1px rgba(31,30,28,.05);
+  --shadow-float: 0 8px 24px rgba(31,30,28,.08), 0 0 0 1px rgba(31,30,28,.06);
+}
+
+/* 推荐的基础样式 */
+html { background: var(--bg); color: var(--text); font-family: var(--font-body); font-size: var(--fs-body); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+h1, h2, .display { font-family: var(--font-heading); font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; }
+h3, h4 { font-family: var(--font-body); font-weight: 600; }
+.num, td.num, .kpi-value { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
