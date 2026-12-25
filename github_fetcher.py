@@ -8,7 +8,7 @@ import zlib
 from datetime import date, datetime, timedelta
 from html.parser import HTMLParser
 from http.client import HTTPException
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -16,6 +16,23 @@ API = "https://api.github.com"
 OWNER = r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}"
 SLUG = re.compile(rf"({OWNER})/((?!\.{{1,2}}$)[a-zA-Z0-9_.-]{{1,100}})")
 MAX_BYTES = 6 * 1024 * 1024
+REQUEST_TIMEOUT = 18
+RETRY_DELAYS = (0.8, 2.0)
+RETRYABLE_HTTP = (500, 502, 503, 504)
+
+
+def _friendly_net_error(exc):
+    reason = getattr(exc, "reason", exc)
+    text = f"{type(exc).__name__} {type(reason).__name__} {reason}".lower()
+    if isinstance(reason, TimeoutError) or "timed out" in text or "timeout" in text:
+        return "连接超时"
+    if "ssl" in text or "eof" in text or "handshake" in text:
+        return "SSL 握手中断"
+    if "reset" in text or "aborted" in text or "broken pipe" in text or "disconnected" in text:
+        return "连接被重置"
+    if "getaddrinfo" in text or "name or service" in text:
+        return "域名解析失败"
+    return type(exc).__name__
 
 
 def _identity(name):
@@ -216,41 +233,57 @@ class GitHub:
             if not self._token and self._count[bucket] >= (8 if bucket == "search" else 55):
                 self._halt(bucket, "达到本轮匿名请求上限")
                 return
-            if bucket == "search" and not self._token:
+            if bucket == "search":
+                gap = 1.0 if not self._token else 0.25
                 if self._last_search is not None:
-                    time.sleep(max(0, self._last_search + 1 - time.monotonic()))
+                    wait = self._last_search + gap - time.monotonic()
+                    if wait > 0:
+                        time.sleep(wait)
                 self._last_search = time.monotonic()
             headers["Accept"] = "application/vnd.github+json"
             if self._token:
                 headers["Authorization"] = f"Bearer {self._token}"
             self._count[bucket] += 1
-        try:
-            with self._opener.open(Request(url, headers=headers), timeout=12) as response:
-                self._quota(bucket, response.headers)
-                reader = response
-                if response.headers.get("Content-Encoding", "").lower() == "gzip":
-                    reader = gzip.GzipFile(fileobj=response)
-                data = reader.read(MAX_BYTES + 1)
-                if len(data) > MAX_BYTES:
-                    raise ValueError("回复过大")
-                text = data.decode("utf-8-sig", errors="replace")
-                return json.loads(text) if bucket else text
-        except HTTPError as exc:
-            with exc:
-                self._quota(bucket, exc.headers or {})
-                if exc.code == 404 and allow_missing:
+        attempts = len(RETRY_DELAYS) + 1
+        for attempt in range(attempts):
+            try:
+                with self._opener.open(Request(url, headers=headers), timeout=REQUEST_TIMEOUT) as response:
+                    self._quota(bucket, response.headers)
+                    reader = response
+                    if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                        reader = gzip.GzipFile(fileobj=response)
+                    data = reader.read(MAX_BYTES + 1)
+                    if len(data) > MAX_BYTES:
+                        raise ValueError("回复过大")
+                    text = data.decode("utf-8-sig", errors="replace")
+                    return json.loads(text) if bucket else text
+            except HTTPError as exc:
+                with exc:
+                    self._quota(bucket, exc.headers or {})
+                    if exc.code == 404 and allow_missing:
+                        return
+                    if exc.code in RETRYABLE_HTTP and attempt < len(RETRY_DELAYS):
+                        time.sleep(RETRY_DELAYS[attempt])
+                        continue
+                    self.warnings.append(f"{label} 请求失败（HTTP {exc.code}）")
+                    if bucket and exc.code in (403, 429):
+                        self._halt(bucket, "受限或无权限")
+                        if exc.code == 429 or (exc.headers or {}).get("Retry-After"):
+                            self._halt("core" if bucket == "search" else "search", "需稍后重试")
+                    elif bucket and exc.code == 401:
+                        for name in self._count:
+                            self._halt(name, "令牌认证失败")
                     return
-                self.warnings.append(f"{label} 请求失败（HTTP {exc.code}）")
-                if bucket and exc.code in (403, 429):
-                    self._halt(bucket, "受限或无权限")
-                    if exc.code == 429 or (exc.headers or {}).get("Retry-After"):
-                        self._halt("core" if bucket == "search" else "search", "需稍后重试")
-                elif bucket and exc.code == 401:
-                    for name in self._count:
-                        self._halt(name, "令牌认证失败")
-        except (OSError, HTTPException, ValueError, EOFError, zlib.error, RecursionError) as exc:
-            # Keep both credentials and raw server responses out of scan logs.
-            self.warnings.append(f"{label} 读取失败（{type(exc).__name__}）")
+            except (URLError, OSError, HTTPException, EOFError, zlib.error) as exc:
+                if attempt < len(RETRY_DELAYS):
+                    time.sleep(RETRY_DELAYS[attempt])
+                    continue
+                # Keep both credentials and raw server responses out of scan logs.
+                self.warnings.append(f"{label} 读取失败（已重试 {len(RETRY_DELAYS)} 次：{_friendly_net_error(exc)}）")
+                return
+            except (ValueError, RecursionError) as exc:
+                self.warnings.append(f"{label} 读取失败（{type(exc).__name__}）")
+                return
 
     def trending(self, period="daily"):
         if period not in ("daily", "weekly"):

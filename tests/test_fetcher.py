@@ -6,7 +6,7 @@ import json
 import unittest
 from datetime import date, timedelta
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request
 
@@ -57,7 +57,7 @@ class FetcherTests(unittest.TestCase):
             req = call.args[0]
             self.assertNotIn("Authorization", req.headers)
             self.assertTrue(req.get_header("User-agent"))
-            self.assertEqual(call.kwargs["timeout"], 12)
+            self.assertEqual(call.kwargs["timeout"], gh.REQUEST_TIMEOUT)
 
     def test_enrich_metadata_assets_and_excerpt(self):
         release = dict(tag_name="v2", body="update", published_at="2026-12-23",
@@ -121,15 +121,37 @@ class FetcherTests(unittest.TestCase):
         self.assertNotIn("dummy-only", str(self.client.warnings))
 
     def test_failure_recovery_and_missing_optional_resources(self):
-        self.open.side_effect = [TimeoutError("dummy-only"), reply("<html>"),
-                                 reply(self.meta), failed(404, 50), failed(404, 0)]
-        self.assertFalse(self.client.enrich_repo("owner/first"))
-        self.assertFalse(self.client.owner_repos("owner"))
-        row = self.client.enrich_repo("owner/repo")
+        self.open.side_effect = [
+            TimeoutError("dummy-only"), TimeoutError("dummy-only"), TimeoutError("dummy-only"),
+            reply("<html>"),
+            reply(self.meta), failed(404, 50), failed(404, 0),
+        ]
+        with patch("github_fetcher.time.sleep") as sleep:
+            self.assertFalse(self.client.enrich_repo("owner/first"))
+            self.assertFalse(self.client.owner_repos("owner"))
+            row = self.client.enrich_repo("owner/repo")
         self.assertEqual(row["stars_total"], 345)
         self.assertNotIn("readme_excerpt", row)
         self.assertEqual(len(self.client.warnings), 2)
+        self.assertEqual(sleep.call_count, 2)
         self.assertNotIn("dummy-only", str(self.client.warnings))
+
+    def test_transient_urlerror_and_5xx_retry_succeed(self):
+        self.open.side_effect = [
+            URLError("unexpected EOF while reading SSL"),
+            failed(502, 4900),
+            reply(self.meta, 4899),
+            failed(404, 4898),
+            URLError(TimeoutError("timed out")),
+            reply("# 中文说明\nSKILL.md"),
+        ]
+        with patch("github_fetcher.time.sleep") as sleep:
+            row = self.client.enrich_repo("owner/repo")
+        self.assertEqual(row["stars_total"], 345)
+        self.assertEqual(row["has_cn_hint"], 1)
+        self.assertEqual(row["has_skill_or_mcp"], 1)
+        self.assertEqual(self.client.warnings, [])
+        self.assertEqual(sleep.call_count, 3)
 
     def test_installers_and_late_requirements(self):
         data = [{"name": "tool-portable.zip"}, {"name": "tool.dmg"}]
