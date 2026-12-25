@@ -10,7 +10,7 @@ import queries
 
 
 def parser():
-    p = argparse.ArgumentParser(description='开源仓库选品雷达')
+    p = argparse.ArgumentParser(description='开源仓库监测雷达')
     sub = p.add_subparsers(dest='action',required=True)
     scan = sub.add_parser('scan')
     scan.add_argument('--mode',choices=db.MODES,default='quick')

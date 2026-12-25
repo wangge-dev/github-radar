@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ====================================================
-echo   开源仓库选品雷达 - 手动立即扫描一次
+echo   开源仓库监测雷达 - 手动立即扫描一次
 echo ====================================================
 echo.
 python -X utf8 -c "import config, pathlib; cfg = config.load(pathlib.Path('.')); print('检测到 GitHub Token：已配置，将执行完整扫描 (full)' if config.token(cfg) else '未配置 GitHub Token，将执行省流快速扫描 (quick)')"

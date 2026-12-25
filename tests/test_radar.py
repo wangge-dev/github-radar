@@ -250,7 +250,7 @@ class Integration(unittest.TestCase):
                     raw = res.read().decode()
                     return json.loads(raw) if 'json' in res.headers['Content-Type'] else raw
             try:
-                self.assertIn('开源仓库选品雷达',call(''))
+                self.assertIn('开源仓库监测雷达',call(''))
                 self.assertIn('scan/status',call('static/app.js'))
                 for path in ('config.json','data/github_radar.sqlite3','static/../config.json'):
                     with self.assertRaises(HTTPError):
