@@ -3,7 +3,7 @@ import json
 import db
 from scorer import TIERS, TRACKS, age, recent
 
-WEEKLY_LOGIC = '从近 7 天活跃或更新的候选项目中，排除已忽略与已发布项，按 9 维综合分选出前 5 名，适合每周挑 1 个重点体验或分享。'
+WEEKLY_LOGIC = '从近 7 天活跃或更新的项目中，按综合分选出前 5 名。已阅、已忽略和已发布的项目不再入选。'
 SOURCES = dict(TRENDING_DAILY='GitHub 热榜', TRENDING_WEEKLY='GitHub 热榜',
                OWNER='关注作者', SEARCH='搜索发现', MANUAL='手动收录', DETAIL='GitHub 详情')
 
@@ -20,10 +20,11 @@ ACTIVITY = f"""({this_week('pushed_at')} OR {RELEASE} OR {this_week('wakeup_date
 
 
 VISIBLE = "is_blocked=0 AND lower(owner) NOT IN (SELECT owner_lower FROM blocked_owners)"
-ACTIVE = VISIBLE + " AND status NOT IN ('ignored','published')"
+ACTIVE = VISIBLE + " AND status NOT IN ('ignored','published','seen')"
 VIEWS = {
     'all':'1',
     'top':ACTIVE+' AND score_total>=65',
+    'fresh':ACTIVE+' AND substr(first_seen_at,1,10)=?',
     'shortlist':VISIBLE+" AND status IN ('shortlist','testing')",
     'niche':ACTIVE+" AND tracks_json LIKE '%B_NICHE%' AND stars_total BETWEEN 0 AND 999",
     'peer':ACTIVE+" AND tracks_json LIKE '%PEER_NEW%'",
@@ -32,7 +33,7 @@ VIEWS = {
     'ignored':f"(status='ignored' OR NOT ({VISIBLE}))",
     'ranked':ACTIVE,
 }
-SORTS = dict(score='score_total DESC', stars_1d='stars_1d DESC',
+SORTS = dict(score='score_total DESC', first_seen='first_seen_at DESC', stars_1d='stars_1d DESC',
              stars_total='stars_total DESC', recent="max(coalesce(pushed_at,''),coalesce(latest_release_at,''),coalesce(wakeup_date,'')) DESC" )
 FIELDS = """full_name,display_name,html_url,owner,name,description,language,stars_total,stars_1d,
  stars_7d,license_spdx,deploy_tier,deploy_reason,tracks_json,primary_category,category_priority,
@@ -99,7 +100,9 @@ def select(c, view='all', *, category='', deploy_tier='', q='', sort='score', li
            track='', min_score=0, status='', since=None, export=False, newest_peer=False):
     if view not in VIEWS or sort not in SORTS:
         raise ValueError('无效的视图或排序')
-    where, args = [VIEWS[view], 'score_total>=?'], [int(min_score)]
+    where, args = [VIEWS[view]], [db.day()] if view=='fresh' else []
+    where.append('score_total>=?')
+    args.append(int(min_score))
     if view == 'peer' and not c.library_enabled:
         where.append('0')
     for field, value in [('primary_category',category),('deploy_tier',deploy_tier),('status',status)]:
@@ -139,16 +142,18 @@ def weekly(c):
 
 
 def overview(c,root):
-    stats = {k:c.execute('SELECT count(*) FROM repos WHERE '+expr).fetchone()[0]
+    today = db.day()
+    stats = {k:c.execute('SELECT count(*) FROM repos WHERE '+expr,(today,) if k=='fresh' else ()).fetchone()[0]
              for k,expr in VIEWS.items() if k!='ranked' and (k!='peer' or c.library_enabled)}
     stats['weekly'] = min(stats['weekly'],5)
     row = c.execute('SELECT * FROM scan_runs ORDER BY id DESC LIMIT 1').fetchone()
     run = dict(row) if row else None
     if run:
-        run['summary_text'] = f"更新 {run['repos_updated']:,} 个仓库"
+        if not c.library_enabled and run['summary_text']:
+            run['summary_text'] = run['summary_text'].split('，重读文章')[0]
         if not c.library_enabled and run['error_text']:
             run['error_text'] = '\n'.join(line for line in run['error_text'].splitlines()
                                           if '文章' not in line and '总库' not in line)
-    return dict(stats=stats,last_scan=run,local_library_enabled=c.library_enabled,
+    return dict(stats=stats,today=today,last_scan=run,local_library_enabled=c.library_enabled,
                 exports_dir=str((root/'exports').resolve()),
                 blocked_owners=db.rows(c,'SELECT * FROM blocked_owners ORDER BY owner_lower'))

@@ -15,11 +15,12 @@ def parser():
     scan = sub.add_parser('scan')
     scan.add_argument('--mode',choices=db.MODES,default='quick')
     scan.add_argument('--limit-enrich',type=int,default=20)
-    for cmd in ('top','weekly','shortlist','search','detail'):
+    for cmd in ('top','fresh','weekly','shortlist','search','detail'):
         s = sub.add_parser(cmd)
         s.add_argument('--json',action='store_true')
-        if cmd=='top':
+        if cmd in ('top','fresh'):
             s.add_argument('--limit',type=int,default=10)
+        if cmd=='top':
             s.add_argument('--track',default='')
             s.add_argument('--category',default='')
             s.add_argument('--min-score',type=int,default=0)
@@ -37,6 +38,7 @@ def parser():
         if cmd=='block-owner':
             s.add_argument('--reason',default='')
     sub.add_parser('export')
+    sub.add_parser('sync-published')
     return p
 
 
@@ -50,6 +52,8 @@ def main(argv=None,root=config.ROOT):
         return int(run['status']=='failed')
     if action=='export':
         print(exporter.export(root))
+    elif action=='sync-published':
+        print(f'标为已发布 {r.sync_published():,} 个仓库')
     elif action=='add':
         print(config.dumps(r.add(args.url)))
     elif action=='decide':
@@ -65,6 +69,8 @@ def main(argv=None,root=config.ROOT):
         if action=='top':
             result = r.read(queries.select,'all' if args.status else 'ranked',limit=args.limit,
                             track=args.track,category=args.category,min_score=args.min_score,status=args.status)
+        elif action=='fresh':
+            result = r.read(queries.select,'fresh',limit=args.limit)
         elif action=='weekly':
             result = r.read(queries.weekly)
         elif action=='shortlist':

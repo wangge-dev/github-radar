@@ -83,13 +83,13 @@ def articles(cfg):
 
 def scan_peers(c, cfg):
     if not cfg.get('local_library_enabled'):
-        return dict(paths=0, read=0, added=0, changed=set(), warnings=[])
+        return dict(paths=0, read=0, added=0, changed=set(), created=set(), warnings=[])
     if not cfg['wechat_library_articles_dir'] or not cfg['wechat_library_db']:
         raise ValueError('文章库路径为空')
     root = Path(cfg['wechat_library_articles_dir']).resolve(strict=True)
     state = {r['path']:r for r in c.execute('SELECT * FROM peer_scan_state')}
     stamp = db.now()
-    changed, warnings = set(), []
+    changed, created, warnings = set(), set(), []
     read = added = 0
     index = articles(cfg)
     for raw, records in index.items():
@@ -118,7 +118,8 @@ def scan_peers(c, cfg):
         changed.update(x[0] for x in prior)
         c.execute('DELETE FROM peer_mentions WHERE local_md_path=?',(path,))
         for name in sorted(found):
-            db.ensure(c,name)
+            if db.ensure(c,name):
+                created.add(name)
             changed.add(name)
             for account,day,title,own in records:
                 result = c.execute("""INSERT INTO peer_mentions VALUES(?,?,?,?,?,?,?)
@@ -137,7 +138,7 @@ def scan_peers(c, cfg):
             changed.update(x[0] for x in c.execute('SELECT repo_full_name FROM peer_mentions WHERE account=?',(row[0],)))
             c.execute('DELETE FROM peer_scan_state WHERE path IN (SELECT local_md_path FROM peer_mentions WHERE account=?)',(row[0],))
             c.execute('DELETE FROM peer_mentions WHERE account=?',(row[0],))
-    return dict(paths=len(index), read=read, added=added, changed=changed, warnings=warnings)
+    return dict(paths=len(index), read=read, added=added, changed=changed, created=created, warnings=warnings)
 
 
 def candidates(c, limit=10):
@@ -146,6 +147,8 @@ def candidates(c, limit=10):
     return [r[0] for r in c.execute("""SELECT m.repo_full_name FROM peer_mentions m
         JOIN repos r ON r.full_name=m.repo_full_name
         WHERE m.article_date BETWEEN ? AND ? AND m.is_own_account=0 AND r.enriched_at IS NULL
-        AND r.is_blocked=0 AND r.status!='ignored' AND lower(r.owner) NOT IN (SELECT owner_lower FROM blocked_owners)
+        AND r.is_blocked=0 AND r.status NOT IN ('ignored','published','seen')
+        AND NOT EXISTS(SELECT 1 FROM peer_mentions own WHERE own.repo_full_name=r.full_name AND own.is_own_account=1)
+        AND lower(r.owner) NOT IN (SELECT owner_lower FROM blocked_owners)
         GROUP BY m.repo_full_name ORDER BY max(m.article_date) DESC,count(distinct account) DESC,
         m.repo_full_name LIMIT ?""",(db.day(6),db.day(),limit))]

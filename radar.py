@@ -2,6 +2,7 @@
 import re
 from collections import defaultdict
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 import sys
 
 import config
@@ -11,6 +12,41 @@ import github_fetcher
 import peer_scanner
 import queries
 import scorer
+
+DEAD_REASON = '仓库已失效或转为私有（HTTP 404）'
+
+
+def sync_own_published(c, cfg):
+    if not cfg.get('local_library_enabled'):
+        return 0
+    return c.execute("""UPDATE repos SET status='published', decided_at=?
+        WHERE status='new' AND full_name IN
+        (SELECT repo_full_name FROM peer_mentions WHERE is_own_account=1)""",(db.now(),)).rowcount
+
+
+def enrichment_queue(c, candidates, created, limit):
+    # Recheck decisions after collecting the remote lists, before consuming any slots.
+    if not limit:
+        return []
+    cutoff = (datetime.fromisoformat(db.now()) - timedelta(days=7)).isoformat()
+    known, skip = set(), set()
+    for name, excluded, recent in c.execute(f"""SELECT full_name,
+            NOT ({queries.ACTIVE}) OR (? AND EXISTS(SELECT 1 FROM peer_mentions
+                WHERE repo_full_name=repos.full_name AND is_own_account=1)),
+            julianday(enriched_at)>=julianday(?) FROM repos""",(c.library_enabled,cutoff)):
+        known.add(name)
+        if excluded or (recent and name not in created):
+            skip.add(name)
+    blocked = {r[0] for r in c.execute('SELECT owner_lower FROM blocked_owners')}
+    fresh, older = [], []
+    for name in dict.fromkeys(candidates):
+        if name in skip or name.split('/')[0] in blocked or scorer.is_profile({'full_name':name}):
+            continue
+        if name in created or name not in known:
+            fresh.append(name)
+        else:
+            older.append(name)
+    return (fresh + older)[:limit]
 
 
 @contextmanager
@@ -32,9 +68,12 @@ def scan_lock(root):
 
 def upsert(c, name, cfg, patch=None, sources=()):
     name = name.lower()
-    db.ensure(c,name)
+    created = db.ensure(c,name)
     previous = db.get(c,name)
     fields = dict(patch or {})
+    # Only an explicit, successful link check can reopen a missing repository.
+    if previous['penalty_reason']==DEAD_REASON and 'MANUAL' not in sources:
+        return None
     if fields.get('stars_total') is not None:
         db.snapshot(c,name,fields,sources)
     elif previous['observed_date']!=db.day():
@@ -44,6 +83,7 @@ def upsert(c, name, cfg, patch=None, sources=()):
     fields.update(scorer.score_repo(previous|fields,db.history(c,name),cfg,previous))
     fields['scored_date'] = db.day()
     db.save(c,name,fields)
+    return created
 
 
 class Radar:
@@ -59,7 +99,7 @@ class Radar:
         # Upgrade cached scores even when the last scan ran earlier today.
         changed = False
         with db.session(self.root,True) as c:
-            for row in c.execute('SELECT * FROM repos'):
+            for row in c.execute('SELECT * FROM repos WHERE penalty_reason IS NOT ?', (DEAD_REASON,)):
                 repo = dict(row)
                 if repo['observed_date'] != db.day():
                     repo.update(stars_1d=None,stars_7d=None,trending_rank=None)
@@ -86,6 +126,8 @@ class Radar:
         cfg = config.load(self.root)
         gh = self.client(config.token(cfg))
         patch = gh.enrich_repo(name)
+        if patch and patch.get('_not_found'):
+            raise ValueError('GitHub 返回 404，仓库不存在或为私有')
         if not patch:
             raise ValueError('未入库。'+('，'.join(gh.warnings) or '未获取到公开仓库信息'))
         name = patch['full_name']
@@ -105,6 +147,24 @@ class Radar:
                          WHERE full_name=?""",(status,note,db.now(),name))
         exporter.export(self.root)
         return dict(full_name=name,status=status)
+
+    def decide_batch(self,names,status):
+        if status!='seen' or not isinstance(names,list) or not names:
+            raise ValueError('请选择本页要标为已阅的仓库')
+        names = list(dict.fromkeys(peer_scanner.slug(name) for name in names))
+        with db.session(self.root,True) as c:
+            stamp = db.now()
+            count = c.executemany(f"""UPDATE repos SET status='seen',decided_at=?
+                WHERE full_name=? AND status='new' AND {queries.VISIBLE}""",
+                [(stamp,name) for name in names]).rowcount
+        exporter.export(self.root)
+        return dict(updated=count,status=status)
+
+    def sync_published(self):
+        with db.session(self.root,True) as c:
+            count = sync_own_published(c,config.load(self.root))
+        exporter.export(self.root)
+        return count
 
     def block(self,owner,reason='',undo=False):
         if not re.fullmatch(config.OWNER,owner) or not isinstance(reason,str):
@@ -135,31 +195,35 @@ class Radar:
             run_id = c.execute("INSERT INTO scan_runs(started_at,mode,status) VALUES(?,?,'running')",
                                (db.now(),mode)).lastrowid
         warnings = []
-        updated, trending, search = set(),set(),set()
+        created, refreshed, dead = set(), set(), set()
+        trending, search = set(),set()
         added = read = 0
         status = 'success'
         try:
             with db.session(self.root,True) as c:
+                changed = set()
                 if cfg['local_library_enabled']:
                     progress('核对文章索引与原文')
                     try:
-                        peer = peer_scanner.scan_peers(c,cfg)
+                        with savepoint(c):
+                            peer = peer_scanner.scan_peers(c,cfg)
                     except (OSError,db.sqlite3.Error,ValueError) as err:
                         warnings.append('文章库读取失败。'+str(err))
                     else:
                         warnings.extend(peer['warnings'])
                         read, added = peer['read'],peer['added']
-                        updated.update(peer['changed'])
-                pending = {r[0] for r in c.execute('SELECT full_name FROM repos WHERE scored_date IS NOT ?',(db.day(),))}
-                for name in pending|updated:
+                        changed = peer['changed']
+                        created.update(peer['created'])
+                    sync_own_published(c,cfg)
+                pending = {r[0] for r in c.execute("""SELECT full_name FROM repos
+                    WHERE scored_date IS NOT ? AND penalty_reason IS NOT ?""",(db.day(),DEAD_REASON))}
+                for name in pending|changed:
                     upsert(c,name,cfg)
-                missing = peer_scanner.candidates(c,10) if c.library_enabled else []
+                missing = peer_scanner.candidates(c,limit) if c.library_enabled else []
                 blocked = {r[0] for r in c.execute('SELECT owner_lower FROM blocked_owners')}
-                watched = [r[0] for r in c.execute("""SELECT full_name FROM repos
-                    WHERE status!='ignored' AND is_blocked=0 AND lower(owner) NOT IN (SELECT owner_lower FROM blocked_owners)
-                    AND (status IN ('shortlist','testing','watching','published') OR manual=1
-                      OR (? AND EXISTS(SELECT 1 FROM peer_mentions WHERE repo_full_name=full_name AND is_own_account=1)))
-                    ORDER BY enriched_at,decided_at DESC,full_name""",(c.library_enabled,))]
+                watched = [r[0] for r in c.execute(f"""SELECT full_name FROM repos
+                    WHERE {queries.ACTIVE} AND (status IN ('shortlist','testing','watching') OR manual=1)
+                    ORDER BY enriched_at,decided_at DESC,full_name""")]
             if mode!='peers-only':
                 rich = mode=='full' and bool(token)
                 if mode=='full' and not rich:
@@ -168,7 +232,7 @@ class Radar:
 
                 def collect(rows,source,seen):
                     for row in rows:
-                        name = row['full_name']
+                        name = row['full_name'].lower()
                         if name.split('/')[0] in blocked:
                             continue
                         seen.add(name)
@@ -208,18 +272,20 @@ class Radar:
                         authors = authors[i:]+authors[:i]
                     queue.extend(watched[:max(1,limit//5)])
                     queue.extend(authors[:max(1,limit//6)])
-                if mode!='full' or rich or not cfg['local_library_enabled']:
-                    queue.extend(list(patches)[:3])
-                    queue.extend(business)
-                    queue.extend(patches)
-                    queue.extend(watched)
-                queue = [n for n in dict.fromkeys(queue) if not scorer.is_profile({'full_name':n})][:limit]
+                queue.extend(list(patches)[:3])
+                queue.extend(business)
+                queue.extend(patches)
+                queue.extend(watched)
+                with db.session(self.root) as c:
+                    queue = enrichment_queue(c,queue,created,limit)
                 for i,name in enumerate(queue,1):
                     if gh.stopped:
                         break
                     progress(f'体检 {i}/{len(queue)} · {name}')
                     item = gh.enrich_repo(name)
-                    if item:
+                    if item and item.get('_not_found'):
+                        patches[name] = item
+                    elif item:
                         # Keep the article identity even when the API follows a rename.
                         patches[name].update(item)
                         tags[name].add('DETAIL')
@@ -228,8 +294,20 @@ class Radar:
                     for name,patch in patches.items():
                         try:
                             with savepoint(c):
-                                upsert(c,name,cfg,patch,tags[name])
-                            updated.add(name)
+                                if patch.get('_not_found'):
+                                    inserted = db.ensure(c,name)
+                                    c.execute("""UPDATE repos SET enriched_at=?,is_blocked=1,
+                                        status='ignored',score_total=0,penalty_reason=?,caveats=?
+                                        WHERE full_name=?""",(db.now(),DEAD_REASON,
+                                        'GitHub 返回 404，仓库可能已删除、更名或转为私有',name))
+                                else:
+                                    inserted = upsert(c,name,cfg,patch,tags[name])
+                            if inserted:
+                                created.add(name)
+                            if patch.get('_not_found'):
+                                dead.add(name)
+                            elif inserted is False and name not in created:
+                                refreshed.add(name)
                         except (ValueError,TypeError,db.sqlite3.Error,OverflowError) as err:
                             warnings.append(f'{name} 入库失败 {type(err).__name__}')
             warnings.extend(gh.warnings)
@@ -238,7 +316,9 @@ class Radar:
         except Exception as err:
             status = 'failed'
             warnings.append(f'扫描中断 {type(err).__name__} {err}')
-        message = f'更新 {len(updated):,} 个仓库'
+        message = f'新发现 {len(created):,} 个仓库，同步刷新 {len(refreshed):,} 个已有仓库'
+        if dead:
+            message += f'，归档失效仓 {len(dead):,} 个'
         if cfg['local_library_enabled']:
             message += f'，重读文章 {read:,} 篇，新增提及 {added:,} 条'
         error = '\n'.join(dict.fromkeys(warnings))
@@ -246,8 +326,10 @@ class Radar:
             error = error.replace(token,'[已隐藏]')
         with db.session(self.root,True) as c:
             c.execute("""UPDATE scan_runs SET finished_at=?,status=?,trending_count=?,search_count=?,
-                peer_new_count=?,repos_updated=?,rate_limit_remaining=?,summary_text=?,error_text=? WHERE id=?""",
-                (db.now(),status,len(trending),len(search),added,len(updated),gh.remaining,message,error,run_id))
+                peer_new_count=?,repos_updated=?,rate_limit_remaining=?,summary_text=?,error_text=?,
+                new_found=?,refreshed=?,dead_archived=? WHERE id=?""",
+                (db.now(),status,len(trending),len(search),added,len(created|refreshed|dead),gh.remaining,message,error,
+                 len(created),len(refreshed),len(dead),run_id))
             result = dict(c.execute('SELECT * FROM scan_runs WHERE id=?',(run_id,)).fetchone())
         progress('刷新 AI 导出')
         exporter.export(self.root)

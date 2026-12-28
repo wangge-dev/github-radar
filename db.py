@@ -6,10 +6,9 @@ import sqlite3
 from datetime import datetime, date, timedelta
 from contextlib import closing, contextmanager
 
-STATUSES = ('new','shortlist','testing','published','watching','ignored')
+STATUSES = ('new','shortlist','testing','published','watching','seen','ignored')
 MODES = ('quick','full','peers-only')
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS repos(
+REPO_COLUMNS = f"""(
  full_name TEXT PRIMARY KEY CHECK(full_name=lower(full_name)), display_name TEXT,
  html_url TEXT, owner TEXT, name TEXT, description TEXT, topics_json TEXT DEFAULT '[]',
  language TEXT, license_spdx TEXT, stars_total INTEGER, stars_1d INTEGER, stars_7d INTEGER,
@@ -20,11 +19,13 @@ CREATE TABLE IF NOT EXISTS repos(
  score_breakdown_json TEXT DEFAULT '[]', one_liner_zh TEXT, target_audience TEXT, input_output TEXT,
  caveats TEXT, test_material_hint TEXT, readme_excerpt TEXT, latest_release_tag TEXT,
  latest_release_at TEXT, latest_release_notes TEXT, first_seen_at TEXT, last_seen_at TEXT,
- status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','shortlist','testing','published','watching','ignored')),
+ status TEXT NOT NULL DEFAULT 'new' CHECK(status IN {STATUSES}),
  user_note TEXT DEFAULT '', decided_at TEXT, is_blocked INTEGER DEFAULT 0,
  penalty_reason TEXT, trending_rank INTEGER, archived INTEGER, size INTEGER, signals TEXT,
  enriched_at TEXT, manual INTEGER DEFAULT 0, wakeup_date TEXT, scored_date TEXT, observed_date TEXT
-);
+)
+"""
+SCHEMA = 'CREATE TABLE IF NOT EXISTS repos' + REPO_COLUMNS + """;
 CREATE INDEX IF NOT EXISTS rank_idx ON repos(score_total DESC,last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS status_idx ON repos(status);
 CREATE INDEX IF NOT EXISTS owner_idx ON repos(lower(owner));
@@ -49,7 +50,8 @@ CREATE TABLE IF NOT EXISTS blocked_owners(owner_lower TEXT PRIMARY KEY, reason T
 CREATE TABLE IF NOT EXISTS scan_runs(
  id INTEGER PRIMARY KEY, started_at TEXT, finished_at TEXT, mode TEXT, status TEXT,
  trending_count INTEGER DEFAULT 0, search_count INTEGER DEFAULT 0, peer_new_count INTEGER DEFAULT 0,
- repos_updated INTEGER DEFAULT 0, rate_limit_remaining INTEGER, summary_text TEXT, error_text TEXT
+ repos_updated INTEGER DEFAULT 0, rate_limit_remaining INTEGER, summary_text TEXT, error_text TEXT,
+ new_found INTEGER, refreshed INTEGER, dead_archived INTEGER
 );
 """
 
@@ -80,6 +82,28 @@ def init(root):
     with closing(connect(root)) as c:
         c.execute('PRAGMA journal_mode=WAL')
         c.executescript(SCHEMA)
+        # SQLite cannot alter a CHECK in place. Keep child tables pointing at repos.
+        c.execute('PRAGMA foreign_keys=OFF')
+        with c:
+            c.execute('BEGIN IMMEDIATE')
+            sql = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='repos'").fetchone()[0]
+            if "'seen'" not in sql:
+                indexes = c.execute("""SELECT sql FROM sqlite_master WHERE tbl_name='repos'
+                    AND type IN ('index','trigger') AND sql IS NOT NULL""").fetchall()
+                c.execute('CREATE TABLE repos_v21' + REPO_COLUMNS)
+                columns = ','.join(r[1] for r in c.execute('PRAGMA table_info(repos)'))
+                c.execute(f'INSERT INTO repos_v21 ({columns}) SELECT {columns} FROM repos')
+                c.execute('DROP TABLE repos')
+                c.execute('ALTER TABLE repos_v21 RENAME TO repos')
+                for statement, in indexes:
+                    c.execute(statement)
+                if c.execute('PRAGMA foreign_key_check').fetchone():
+                    raise sqlite3.IntegrityError('升级失败，仓库关联记录不完整')
+            fields = {r[1] for r in c.execute('PRAGMA table_info(scan_runs)')}
+            for field in ('new_found','refreshed','dead_archived'):
+                if field not in fields:
+                    c.execute(f'ALTER TABLE scan_runs ADD COLUMN {field} INTEGER')
+        c.execute('PRAGMA foreign_keys=ON')
 
 
 @contextmanager
@@ -96,10 +120,11 @@ def rows(c, sql, args=()):
 def ensure(c, name):
     owner, repo = name.split('/')
     stamp = now()
-    c.execute("""INSERT OR IGNORE INTO repos
+    result = c.execute("""INSERT OR IGNORE INTO repos
         (full_name,display_name,html_url,owner,name,first_seen_at,last_seen_at,is_blocked,penalty_reason)
         VALUES(?,?,?,?,?,?,?,?,?)""",(name.lower(),name,'https://github.com/'+name,owner,repo,stamp,stamp,
         int(owner.lower()==repo.lower()), PROFILE_REASON if owner.lower()==repo.lower() else None))
+    return result.rowcount == 1
 
 
 def history(c, name):

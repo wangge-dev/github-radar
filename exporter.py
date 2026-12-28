@@ -10,6 +10,7 @@ def summary(c,root):
         return queries.select(c,view,limit=limit,export=True,**kw)['items']
     return dict(**queries.overview(c,root),generated_at=db.now(),
                 today_top15=items('top',15,since=db.day()),
+                fresh_top15=items('fresh',15),
                 niche_top10=items('niche',10,min_score=55),
                 peer_top10=items('peer',10,newest_peer=True),
                 shortlist=items('shortlist',-1),

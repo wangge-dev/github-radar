@@ -112,8 +112,9 @@ class Integration(unittest.TestCase):
         before = self.index.stat().st_mtime_ns,self.md.stat().st_mtime_ns
         run = self.r.scan('peers-only')
         self.assertEqual(run['peer_new_count'],1)
-        self.assertEqual(self.r.read(peer_scanner.candidates),[NAME])
+        self.assertEqual(self.r.read(peer_scanner.candidates),[])
         row = self.r.read(queries.detail,NAME)
+        self.assertEqual(row['status'],'published')
         self.assertEqual(len(row['mentions']),2)
         self.assertEqual(len(row['breakdown']),9)
         self.assertEqual(self.r.read(queries.select)['total'],1)
@@ -123,7 +124,8 @@ class Integration(unittest.TestCase):
         self.md.write_text('github.com/Demo/New',encoding='utf8')
         os.utime(self.md,ns=(before[1],before[1]+1000000000))
         self.r.scan('peers-only')
-        self.assertEqual(self.r.read(peer_scanner.candidates),['demo/new'])
+        self.assertEqual(self.r.read(peer_scanner.candidates),[])
+        self.assertEqual(self.r.read(db.get,'demo/new')['status'],'published')
         self.assertEqual(self.r.read(queries.detail,NAME)['mentions'],[])
 
     def test_snapshots(self):
@@ -139,6 +141,166 @@ class Integration(unittest.TestCase):
             self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
             self.assertEqual(c.execute('PRAGMA journal_mode').fetchone()[0],'wal')
 
+    def test_v2_upgrade_retains_notes_relations_and_indexes(self):
+        old = self.root/'legacy'
+        (old/'data').mkdir(parents=True)
+        with closing(sqlite3.connect(old/'data/github_radar.sqlite3')) as c, c:
+            c.executescript(db.SCHEMA.replace(str(db.STATUSES), "('new','shortlist','testing','published','watching','ignored')"))
+            db.ensure(c,NAME)
+            c.execute("UPDATE repos SET user_note='保留'")
+            c.execute("INSERT INTO daily_snapshots(repo_full_name,snap_date) VALUES(?,?)",(NAME,db.day()))
+            c.execute("INSERT INTO peer_mentions(repo_full_name,is_own_account) VALUES(?,1)",(NAME,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                c.execute("UPDATE repos SET status='seen'")
+        db.init(old)
+        db.init(old)
+        with db.session(old,True) as c:
+            c.execute("UPDATE repos SET status='seen'")
+            self.assertEqual(db.get(c,NAME)['user_note'],'保留')
+            self.assertFalse(c.execute('PRAGMA foreign_key_check').fetchall())
+            self.assertEqual(c.execute('SELECT count(*) FROM daily_snapshots JOIN peer_mentions USING(repo_full_name)').fetchone()[0],1)
+            self.assertIn('rank_idx',[r[1] for r in c.execute('PRAGMA index_list(repos)')])
+            with self.assertRaises(sqlite3.IntegrityError):
+                c.execute("UPDATE repos SET status='invalid'")
+
+    def test_sync_preserves_decisions_and_allows_wakeup(self):
+        states = ('shortlist','testing','watching','ignored','seen','published')
+        self.md.write_text(' '.join('github.com/demo/'+s for s in ('sheet',*states)),encoding='utf8')
+        with db.session(self.root,True) as c:
+            upsert(c,NAME,self.cfg,example())
+            for status in states:
+                db.ensure(c,'demo/'+status)
+                c.execute("UPDATE repos SET status=?,decided_at='old' WHERE name=?",(status,status))
+            c.execute("UPDATE repos SET user_note='保留'")
+        self.assertEqual(self.r.scan()['status'],'success')
+        self.assertNotIn(NAME,self.fake.enriched)
+        self.assertNotIn('demo/shortlist',self.fake.enriched)
+        self.assertEqual(self.r.sync_published(),0)
+        with db.session(self.root,True) as c:
+            for status in states:
+                row = db.get(c,'demo/'+status)
+                self.assertEqual((row['status'],row['user_note'],row['decided_at']),(status,'保留','old'))
+            row = db.get(c,NAME)
+            self.assertTrue(row['decided_at'])
+            self.assertEqual((row['status'],row['user_note']),('published','保留'))
+            upsert(c,NAME,self.cfg,example()|{'latest_release_tag':'v2'})
+            self.assertIn(NAME,[r['full_name'] for r in queries.select(c,'wakeup')['items']])
+            for view in ('top','fresh','weekly','niche'):
+                self.assertNotIn(NAME,[r['full_name'] for r in queries.select(c,view)['items']])
+        self.r.decide(NAME,'new')
+        self.r.configure({'local_library_enabled':False})
+        self.assertEqual(self.r.sync_published(),0)
+        self.assertEqual(self.r.read(db.get,NAME)['status'],'new')
+
+    def test_fresh_uses_first_seen_not_last_scan(self):
+        with db.session(self.root,True) as c:
+            for i,day in enumerate((db.day(1),db.day(),db.day())):
+                name = f'fresh/tool{i}'
+                upsert(c,name,self.cfg,example(name))
+                c.execute('UPDATE repos SET first_seen_at=?,score_total=? WHERE full_name=?',
+                          (day+f'T0{i}:00:00+08:00',60-i,name))
+            result = queries.select(c,'fresh',sort='first_seen')
+            self.assertEqual([r['full_name'] for r in result['items']],['fresh/tool2','fresh/tool1'])
+            self.assertEqual(queries.overview(c,self.root)['stats']['fresh'],2)
+        self.r.decide('fresh/tool2','seen')
+        data = json.loads((self.out/'latest_summary.json').read_text('utf8'))
+        self.assertEqual(data['stats']['fresh'],1)
+        self.assertEqual([r['full_name'] for r in data['fresh_top15']],['fresh/tool1'])
+        self.assertEqual(self.r.read(queries.select,'all',status='seen')['total'],1)
+
+    def test_archive_missing_and_manual_error(self):
+        config.update(self.root,{'own_account':'其他账号'})
+        self.r.scan('peers-only')
+        self.assertEqual(self.r.read(peer_scanner.candidates),[NAME])
+        def missing(name):
+            self.fake.enriched.append(name)
+            return {'full_name':name,'_not_found':True} if name==NAME else example(name)
+        self.fake.enrich_repo = missing
+        result = self.r.scan()
+        self.assertEqual((result['status'],result['dead_archived'],result['error_text']),('success',1,''))
+        self.assertIn('归档失效仓 1 个',result['summary_text'])
+        self.assertEqual(self.fake.warnings,[])
+        self.assertTrue(self.r.read(db.get,NAME)['enriched_at'])
+        with db.session(self.root,True) as c:
+            c.execute('UPDATE repos SET scored_date=NULL,enriched_at=?',(db.day(10),))
+        radar = Radar(self.root,lambda token:self.fake)
+        self.assertEqual(radar.scan()['dead_archived'],0)
+        self.assertEqual(self.fake.enriched.count(NAME),1)
+        row = radar.read(db.get,NAME)
+        self.assertEqual((row['status'],row['is_blocked'],row['score_total']),('ignored',1,0))
+        self.assertTrue(row['enriched_at'])
+        self.assertEqual(row['penalty_reason'],'仓库已失效或转为私有（HTTP 404）')
+        self.assertIn('可能已删除、更名或转为私有',row['caveats'])
+        with self.assertRaisesRegex(ValueError,'GitHub 返回 404，仓库不存在或为私有'):
+            radar.add(NAME)
+        self.assertEqual(radar.read(db.get,NAME),row)
+
+    def test_queue_skips_recent_and_excluded_before_limit(self):
+        self.r.configure({'local_library_enabled':False})
+        with db.session(self.root,True) as c:
+            for status in ('published','ignored','seen','blocked','recent','older'):
+                name = 'demo/'+status
+                upsert(c,name,self.cfg,example(name))
+                c.execute('UPDATE repos SET status=?,is_blocked=?,enriched_at=? WHERE full_name=?',
+                          (status if status in db.STATUSES else 'new',int(status=='blocked'),
+                           db.day(6 if status=='recent' else 8),name))
+        self.fake.trending = lambda _: [dict(full_name='demo/'+s,stars_total=201)
+            for s in ('published','ignored','seen','blocked','recent','older','brandnew')]
+        self.fake.search = lambda _: []
+        self.assertEqual(self.r.scan(limit_enrich=2)['status'],'success')
+        self.assertEqual(self.fake.enriched,['demo/brandnew','demo/older'])
+        self.assertEqual(self.r.read(db.get,'demo/recent')['stars_total'],201)
+        self.r.add('demo/recent')
+        self.assertEqual(self.fake.enriched[-1],'demo/recent')
+
+    def test_summary_counts_unique_inserts_and_remote_refreshes(self):
+        first = self.r.scan()
+        self.assertEqual((first['new_found'],first['refreshed']),(2,0))
+        self.assertEqual(first['summary_text'],'新发现 2 个仓库，同步刷新 0 个已有仓库，重读文章 1 篇，新增提及 1 条')
+        with db.session(self.root,True) as c:
+            db.ensure(c,'old/offline')
+        second = self.r.scan()
+        self.assertEqual((second['new_found'],second['refreshed']),(0,2))
+        self.assertEqual(second['summary_text'],'新发现 0 个仓库，同步刷新 2 个已有仓库，重读文章 0 篇，新增提及 0 条')
+        self.assertEqual(self.r.read(queries.overview,self.root)['last_scan']['summary_text'],second['summary_text'])
+        data = json.loads((self.out/'latest_summary.json').read_text('utf8'))
+        self.assertEqual(data['last_scan'],second)
+
+    def test_new_missing_repo_stays_archived_without_history(self):
+        self.r.configure({'local_library_enabled':False})
+        self.fake.search = lambda _: []
+        def missing(name):
+            self.fake.enriched.append(name)
+            return {'full_name':name,'_not_found':True}
+        self.fake.enrich_repo = missing
+        first = self.r.scan()
+        self.assertEqual((first['new_found'],first['refreshed'],first['dead_archived']),(1,0,1))
+        self.assertEqual(self.r.read(queries.select,'ignored')['total'],1)
+        self.assertEqual(self.r.read(queries.select,'fresh')['total'],0)
+        with db.session(self.root,True) as c:
+            c.execute('UPDATE repos SET scored_date=?, enriched_at=?',(db.day(8),db.day(8)))
+        second = self.r.scan()
+        self.assertEqual(second['summary_text'],'新发现 0 个仓库，同步刷新 0 个已有仓库')
+        self.assertEqual(self.fake.enriched,[NAME])
+        self.assertEqual(self.r.read(db.get,NAME)['is_blocked'],1)
+
+    def test_batch_keeps_manual_decisions_and_notes(self):
+        names = []
+        states = ('new','shortlist','testing','watching','ignored','published','seen')
+        with db.session(self.root,True) as c:
+            for state in states:
+                name = 'demo/'+state
+                names.append(name)
+                db.ensure(c,name)
+                c.execute("UPDATE repos SET status=?,user_note='原备注',decided_at='old' WHERE full_name=?",(state,name))
+        self.assertEqual(self.r.decide_batch(names,'seen')['updated'],1)
+        self.assertEqual(self.r.decide_batch(names,'seen')['updated'],0)
+        for name,state in zip(names,states):
+            row = self.r.read(db.get,name)
+            self.assertEqual(row['status'],'seen' if state=='new' else state)
+            self.assertEqual(row['user_note'],'原备注')
+            self.assertEqual(row['decided_at']=='old',state!='new')
+
     def test_modes(self):
         for mode,token,count in [('quick','',4),('full','',4),('full','mock',8)]:
             self.fake = Fake(token)
@@ -148,7 +310,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(len(self.fake.terms),count)
             self.assertEqual(len(self.fake.owners),len(self.cfg["watch_owners"]) if token else 0)
             if mode=='quick':
-                self.assertEqual(self.fake.enriched[0],NAME)
+                self.assertEqual(self.fake.enriched,['other/helper'])
             elif not token:
                 self.assertIn('降级',run['error_text'])
                 self.assertEqual(self.fake.enriched,[])
@@ -177,7 +339,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.r.read(queries.detail,NAME)['mentions']),1)
         config.update(self.root,{'peer_accounts':['示例资讯']})
         self.r.scan('peers-only')
-        self.assertEqual(self.r.read(peer_scanner.candidates),[NAME])
+        self.assertEqual(len(self.r.read(queries.detail,NAME)['mentions']),2)
+        self.assertEqual(self.r.read(peer_scanner.candidates),[])
 
     def test_config_defaults_and_secret_precedence(self):
         other = self.root/'new'
@@ -217,12 +380,22 @@ class Integration(unittest.TestCase):
 
     def test_cli(self):
         self.r.scan()
-        for args in (['top','--track','B_NICHE','--min-score','75'],['weekly'],
+        for args in (['top','--track','B_NICHE','--min-score','75'],['weekly'],['fresh','--limit','1'],
                      ['detail',NAME],['search','测试记录']):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 cli.main(args+['--json'],root=self.root)
-            self.assertIn(NAME,str(json.loads(buf.getvalue())))
+            result = json.loads(buf.getvalue())
+            if args[0] in ('detail','search'):
+                self.assertIn(NAME,str(result))
+            else:
+                self.assertEqual([r['full_name'] for r in result],['other/helper'])
+        with redirect_stdout(io.StringIO()):
+            cli.main(['decide','other/helper','seen'],root=self.root)
+            cli.main(['decide',NAME,'new'],root=self.root)
+            cli.main(['sync-published'],root=self.root)
+        self.assertEqual(self.r.read(db.get,NAME)['status'],'published')
+        self.assertEqual(self.r.read(db.get,'other/helper')['status'],'seen')
 
     def test_invalid_data_and_blacklist(self):
         self.fake.search=lambda words:[example('unsafe/tool')|{'description':'绕过风控 Excel'},
@@ -237,6 +410,8 @@ class Integration(unittest.TestCase):
         self.assertNotIn('unsafe/tool',(self.out/'latest_summary.json').read_text(encoding='utf8'))
 
     def test_api(self):
+        # This scenario exercises two active projects, with a peer mention only.
+        config.update(self.root,{'own_account':'其他账号'})
         with Server(self.r,0) as server:
             t = threading.Thread(target=server.serve_forever,args=(.03,),daemon=True)
             t.start()
@@ -289,6 +464,21 @@ class Integration(unittest.TestCase):
                 self.assertEqual(call('api/repos?view=ignored')['total'],1)
                 call('api/unblock-owner',{'owner':'Demo'})
                 self.assertEqual(call('api/repos?view=ignored')['total'],0)
+                call('api/add',{'url':'demo/new'})
+                self.assertEqual(call('api/overview')['stats']['fresh'],2)
+                names = [NAME,'other/helper','demo/new','DEMO/NEW']
+                with self.assertRaises(HTTPError):
+                    call('api/decide-batch',dict(names=names,status='ignored'))
+                batch = call('api/decide-batch',dict(names=names,status='seen'))
+                self.assertEqual(batch['updated'],2)
+                self.assertEqual(call('api/repos?view=all&status=published')['total'],1)
+                self.assertEqual(call('api/repos?view=all&status=seen')['total'],2)
+                for view in ('top','fresh','niche','weekly'):
+                    self.assertEqual(call('api/repos?view='+view)['total'],0)
+                self.assertEqual(call('api/overview')['stats']['fresh'],0)
+                summary=json.loads((self.out/'latest_summary.json').read_text('utf8'))
+                self.assertEqual(summary['fresh_top15'],[])
+                self.assertEqual(summary['stats']['fresh'],0)
                 self.assertTrue(existing(server.server_port,True))
             finally:
                 server.shutdown()
@@ -331,7 +521,7 @@ class Integration(unittest.TestCase):
         self.assertNotIn('peer',self.r.read(queries.overview,self.root)['stats'])
         row=self.r.read(queries.detail,NAME)
         self.assertEqual(row['mentions'],[])
-        self.assertEqual(row['source_summary'],'GitHub 热榜 · 今天活跃')
+        self.assertEqual(row['source_summary'],'GitHub 热榜 · 今天上榜')
         self.assertEqual(self.r.read(queries.select,q='测试记录')['total'],0)
         self.assertNotIn('资讯提及',row['tracks'])
         self.assertNotIn(str(self.md),(self.out/'latest_summary.json').read_text('utf8'))

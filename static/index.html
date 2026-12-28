@@ -43,6 +43,7 @@
       <label class="search"><span data-icon="search"></span><input type="search" id="q" placeholder="搜索仓库或关键词" aria-label="搜索仓库或关键词"></label>
       <select id="sort" aria-label="排序">
         <option value="score">综合分优先</option><option value="stars_1d">日增优先</option>
+        <option value="first_seen">首次发现优先</option>
         <option value="stars_total">Star 优先</option><option value="recent">最近更新</option>
       </select>
       <button id="reset" class="text" data-icon="reset">重置</button>
@@ -59,7 +60,10 @@
     <div id="picks"></div>
   </section>
   <div id="listing">
-  <div id="range" role="status"></div>
+  <div class="line pageTools">
+    <div id="range" role="status"></div>
+    <button id="markPage" hidden title="只标记本页未决定的仓库，保留待测、实测中和观察中的项目">本页标为已阅</button>
+  </div>
   <div class="scroll">
     <table id="repos">
       <thead><tr><th>仓库与核心用途</th><th class="num">综合分</th><th>赛道与标签</th><th class="num">Star</th><th>上手门槛</th><th>来源与动态</th><th>快捷操作</th></tr></thead>

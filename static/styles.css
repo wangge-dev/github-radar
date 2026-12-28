@@ -34,7 +34,6 @@ a:hover { text-decoration:underline }
 #progress,#warning { padding:12px 16px; margin-bottom:16px; background:var(--accent-soft); border-radius:8px; overflow-wrap:anywhere }
 #kpis { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:16px; margin-bottom:24px }
 #kpis button { display:block; text-align:left; border-radius:var(--radius-lg); border:1px solid var(--border); height:auto; padding:16px 24px; color:var(--text-2); font-size:var(--fs-caption) }
-#kpis button:first-child { background:var(--grad-clay) }
 #kpis button:hover { border-color:var(--accent) }
 #kpis .line { gap:4px }
 #kpis strong { display:block; margin-top:8px; font-size:var(--fs-kpi); color:var(--text); text-align:right; line-height:1.25 }
@@ -52,7 +51,9 @@ nav button[aria-pressed=true] { color:var(--accent-text); background:var(--accen
 .search span { position:absolute; left:8px; top:4px; pointer-events:none; color:var(--text-3) }
 .search input { width:100%; padding-left:32px }
 input:focus,textarea:focus,select:focus { outline:0; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft) }
-#range { margin:8px 0 12px; overflow-wrap:anywhere }
+.pageTools { margin:8px 0; min-height:32px }
+#range { overflow-wrap:anywhere }
+#markPage { flex:none; height:32px; font-size:var(--fs-caption) }
 .scroll { overflow:auto; max-height:max(400px,100vh - 408px); border-radius:var(--radius-lg); border:1px solid var(--border); background:var(--surface) }
 table { border-spacing:0; text-align:left; width:100%; font-size:var(--fs-caption) }
 td,th { padding:8px 12px; border-bottom:1px solid var(--border) }
@@ -66,7 +67,11 @@ tr:last-child td { border-bottom:0 }
 #repos :is(td,th):first-child { position:sticky; left:0; padding-left:16px; width:32% }
 #repos th:first-child { z-index:2 }
 #repos td:last-child { width:1%; padding-right:16px }
-#repos td button { height:32px; padding:0 8px }
+#repos td button { height:32px; padding:0 4px }
+.quick,.repoTitle { display:flex; align-items:center; gap:4px }
+.quick button:last-child { color:var(--text-2) }
+.repoTitle { max-width:clamp(260px,30vw,432px); gap:8px }
+.today { flex:none; white-space:nowrap }
 #repos .name { display:block; font-size:var(--fs-body); font-weight:600; border:0; height:auto; background:none; padding:0; text-align:left }
 .name:hover { color:var(--accent-text) }
 .cut { display:block; overflow:hidden; text-overflow:ellipsis; max-width:clamp(260px,30vw,432px) }
@@ -168,6 +173,30 @@ article button { font-size:var(--fs-caption) }
   .controls { justify-content:flex-start }
   .search { max-width:none }
   #kpis button { padding:16px }
+  #repos :is(td,th) { padding-inline:8px }
+  .repoTitle,.cut { max-width:clamp(208px,26vw,288px) }
+  .peer { max-width:128px }
+}
+@media (max-width:1000px) {
+  nav { flex-wrap:wrap; gap:4px }
+  .controls { flex-wrap:wrap }
+  #repos,#repos tbody { display:block }
+  #repos thead { display:none }
+  #repos tr { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 12px;
+    padding:16px; border-bottom:1px solid var(--border); align-items:center }
+  #repos tr:last-child { border-bottom:0 }
+  #repos tr:hover { background:var(--surface-2) }
+  #repos tr td,#repos tr td:first-child,#repos tr td:last-child {
+    position:static; padding:0; width:auto; height:auto; border:0; min-width:0 }
+  #repos td:nth-child(3) { min-width:0; max-width:none }
+  #repos td:nth-child(2) strong::after { content:" 分" }
+  #repos td:nth-child(4) strong::before { content:"Star " }
+  #repos td:nth-child(5) { color:var(--text-2) }
+  #repos td:nth-child(6) { text-align:right }
+  #repos td:last-child { grid-column:1/-1 }
+  #repos .quick { justify-content:flex-end; gap:12px }
+  .repoTitle,.cut { max-width:100% }
+  .peer { max-width:40vw }
 }
 @media (max-width:768px) {
   main { margin:24px auto }

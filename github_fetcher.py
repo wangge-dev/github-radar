@@ -19,6 +19,7 @@ MAX_BYTES = 6 * 1024 * 1024
 REQUEST_TIMEOUT = 18
 RETRY_DELAYS = (0.8, 2.0)
 RETRYABLE_HTTP = (500, 502, 503, 504)
+NOT_FOUND = object()
 
 
 def _friendly_net_error(exc):
@@ -224,8 +225,8 @@ class GitHub:
         if remaining <= (1 if bucket == "search" else 5):
             self._halt(bucket, f"剩余 {remaining} 次")
 
-    def _request(self, url, label, bucket=None, allow_missing=False):
-        headers = {"User-Agent": "OpenSourceRadar/2.0 (local research)", "Accept-Encoding": "gzip"}
+    def _request(self, url, label, bucket=None, allow_missing=False, missing_value=None):
+        headers = {"User-Agent": "OpenSourceRadar/2.1 (local research)", "Accept-Encoding": "gzip"}
         if bucket:
             paused = self.search_stopped if bucket == "search" else self.stopped
             if paused:
@@ -261,7 +262,7 @@ class GitHub:
                 with exc:
                     self._quota(bucket, exc.headers or {})
                     if exc.code == 404 and allow_missing:
-                        return
+                        return missing_value
                     if exc.code in RETRYABLE_HTTP and attempt < len(RETRY_DELAYS):
                         time.sleep(RETRY_DELAYS[attempt])
                         continue
@@ -352,7 +353,10 @@ class GitHub:
             return {}
         if self.stopped:
             return {}
-        meta = self._request(f"{API}/repos/{full_name}", full_name, "core")
+        meta = self._request(f"{API}/repos/{full_name}", full_name, "core",
+                             allow_missing=True, missing_value=NOT_FOUND)
+        if meta is NOT_FOUND:
+            return {"full_name": full_name.lower(), "_not_found": True}
         if meta is None:
             return {}
         try:

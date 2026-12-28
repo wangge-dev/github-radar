@@ -1,9 +1,9 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
-const views = {top:'综合推荐', weekly:'本周精选', shortlist:'待测清单', niche:'潜力新星', wakeup:'近期更新', peer:'资讯提及', all:'全部', ignored:'已忽略'};
+const views = {top:'综合推荐', fresh:'今日新增', weekly:'本周精选', shortlist:'待测清单', niche:'潜力新星', wakeup:'近期更新', peer:'资讯提及', all:'全部', ignored:'已忽略'};
 const tiers = {A:'开箱即用', B:'Skill / 桌面端', C:'Python / 脚本', D:'Docker 部署', E:'高配 / 源码'};
-const states = {new:'未决定', shortlist:'待测中', testing:'实测中', published:'已发布', watching:'观察中', ignored:'已忽略'};
+const states = {new:'未决定', shortlist:'待测中', testing:'实测中', published:'已发布', watching:'观察中', seen:'已阅', ignored:'已忽略'};
 const icons = {
   wakeup:'M3 12a9 9 0 1 0 2-6L3 9m0-5v5h5m4-2v5l3 2',
   download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
@@ -84,11 +84,16 @@ function renderOverview(data) {
   $('[data-mode="peers-only"]').hidden=!library;
   const cards = {shortlist:'待测清单', top:'综合推荐（≥65 分）', niche:'潜力新星',
     ...(library?{peer:'近期资讯提及'}:{wakeup:'本周版本更新'}), all:'仓库总档案'};
-  $('#views').innerHTML=Object.entries(views).filter(([key])=>library || key!=='peer').map(([key,label])=>
+  // A running V2 process can serve the new static files before it has restarted.
+  const legacy = !('fresh' in data.stats);
+  for (const option of document.querySelectorAll('option[value="first_seen"],option[value="seen"]')) option.hidden=legacy;
+  $('#views').innerHTML=Object.entries(views).filter(([key])=>key in data.stats).map(([key,label])=>
     `<button data-view="${key}">${label}<span>${exact(data.stats[key])}</span></button>`).join('');
   const run = data.last_scan;
   const stamp = run?.finished_at?.slice(0,16).replace('T',' ');
-  $('#meta').textContent = stamp ? `数据更新 ${stamp}　·　GitHub API 剩余额度 ${exact(run.rate_limit_remaining)}` : '扫描 GitHub 或贴入仓库链接，挑选值得试用的工具。';
+  $('#meta').textContent = stamp ? `数据更新 ${stamp}　·　GitHub 剩余请求次数 ${exact(run.rate_limit_remaining)}` : '扫描 GitHub 或贴入仓库链接，挑选值得试用的工具。';
+  if (stamp && run.summary_text) $('#meta').append(document.createElement('br'),run.summary_text);
+  if (legacy) $('#meta').append(document.createElement('br'),'请重启雷达服务，再刷新页面使用「今日新增」和「已阅」。');
   $('#warning').hidden = !run?.error_text;
   $('#warning pre').textContent = run?.error_text || '';
   $('#kpis').innerHTML = Object.entries(cards).map(([key,label])=>
@@ -99,10 +104,15 @@ function renderOverview(data) {
 function tags(r) {
   return (r.tracks||[]).map(t=>`<span class="badge">${esc(t)}</span>`).join('');
 }
+function todayBadge(r) {
+  return r.first_seen_at?.slice(0,10)===overview.today ? '<span class="badge hot today">今日新</span>' : '';
+}
 function quick(r) {
   if (r.owner_blocked || r.is_blocked) return `<span class="badge">${r.owner_blocked?'作者已屏蔽':'已拦截'}</span>`;
   if (['shortlist','testing','published'].includes(r.status)) return `<span class="badge hot">${states[r.status]}</span>`;
-  return '<button data-set="shortlist">加入待测</button>';
+  const add = '<button class="text" data-set="shortlist">加入待测</button>';
+  if (r.status==='ignored' || !('fresh' in overview.stats)) return add;
+  return add + (r.status==='seen' ? '<span class="badge">已阅</span>' : '<button class="text" data-set="seen">已阅</button>');
 }
 function row(r) {
   const name = esc(r.full_name);
@@ -112,15 +122,15 @@ function row(r) {
   const action = r.status==='ignored' ? 'new' : 'ignored';
 
   return `<tr data-name="${name}">
-    <td><button class="cut name" title="${name}">${show(r.display_name || r.full_name)}</button>
+    <td><div class="repoTitle"><button class="cut name" title="${name}">${show(r.display_name || r.full_name)}</button>${todayBadge(r)}</div>
         <small class="cut purpose" title="${use}">${use}</small></td>
     <td class="num"><strong>${num(score)}</strong>${score==null?'':`<progress value="${Number(score)}" max="100"></progress>`}</td>
     <td><span class="category">${show(r.primary_category)}</span><small>${tags(r)}</small></td>
     <td class="num"><strong>${num(r.stars_total)}</strong>${r.stars_1d>0?`<small class="growth">${num(r.stars_1d,true)} 今日</small>`:''}</td>
     <td title="${show(r.deploy_reason)}">${show(r.deploy_label)}</td>
     <td><span class="cut peer" title="${source}">${source}</span></td>
-    <td>${quick(r)}
-        ${r.is_blocked||r.owner_blocked||r.status==='published'?'':`<button class="text" data-set="${action}">${action==='new'?'恢复':'忽略'}</button>`}</td>
+    <td><div class="quick">${quick(r)}
+        ${r.is_blocked||r.owner_blocked||r.status==='published'?'':`<button class="text" data-set="${action}">${action==='new'?'恢复':'忽略'}</button>`}</div></td>
   </tr>`;
 }
 
@@ -128,7 +138,7 @@ function pick(r,i) {
   return `<section class="pick" data-name="${esc(r.full_name)}">
     <div class="rank">${String(i+1).padStart(2,'0')}</div>
     <div class="pickBody">
-      <div class="pickTitle"><button class="name">${show(r.display_name)}</button>
+      <div class="pickTitle"><button class="name">${show(r.display_name)}</button>${todayBadge(r)}
         <a target="_blank" rel="noopener noreferrer" href="https://github.com/${esc(r.display_name || r.full_name)}" aria-label="在 GitHub 打开 ${esc(r.full_name)}" title="打开 GitHub">${icon('external')}</a>
       </div>
       <p class="purpose">${show(r.one_liner_zh)}</p>
@@ -150,6 +160,8 @@ $('#copyWeek').onclick=handle(async event=>{
 });
 async function list() {
   const id = ++request;
+  const markPage = $('#markPage');
+  markPage.hidden = true;
   for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-pressed', b.dataset.view===view);
   const weekly=view==='weekly';
   $('#weekly').hidden=!weekly;
@@ -176,6 +188,12 @@ async function list() {
   if (id!==request) return;
   if (offset && offset>=total) { offset=Math.max(0,offset-limit); return list(); }
   $('#repos tbody').innerHTML = items.map(row).join('');
+  const names = items.filter(r=>r.status==='new').map(r=>r.full_name);
+  markPage.hidden = !('fresh' in overview.stats) || !names.length || !['top','fresh','niche','peer'].includes(view);
+  markPage.onclick = handle(()=>busy(markPage,'保存中…',async()=>{
+    await api('decide-batch',{names,status:'seen'});
+    await refresh();
+  }));
   $('.scroll').scrollTop = 0;
   $('#empty').hidden = !!items.length;
   $('#empty').innerHTML = overview?.stats.all
@@ -219,9 +237,8 @@ async function poll() {
     scanning(status.running,status.message);
     if (busy && !status.running) {
       await refresh();
-      const summary = overview.last_scan?.summary_text || status.message;
-      if (summary) {
-        $('#progress').textContent = summary;
+      if (status.message && status.message!==overview.last_scan?.summary_text) {
+        $('#progress').textContent = status.message;
         $('#progress').hidden = false;
       }
     }
@@ -453,7 +470,7 @@ async function settings(exportsOnly) {
   fields.github_token.placeholder=cfg.github_token?'已配置':'未配置，可留空';
   renderBlocks();
   $('#exports').innerHTML=`<h3>本地路径与命令</h3>
-    ${[overview.exports_dir,'python -X utf8 cli.py top --limit 10 --json','python -X utf8 cli.py shortlist --json','python -X utf8 cli.py weekly --json']
+    ${[overview.exports_dir,'python -X utf8 cli.py fresh --limit 10 --json','python -X utf8 cli.py top --limit 10 --json','python -X utf8 cli.py shortlist --json','python -X utf8 cli.py weekly --json']
       .map(value=>`<div class="line"><code>${show(value)}</code>${copyButton(value)}</div>`).join('')}
 `;
   openDialog('#settings');

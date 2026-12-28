@@ -136,6 +136,19 @@ class FetcherTests(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertNotIn("dummy-only", str(self.client.warnings))
 
+    def test_only_metadata_404_identifies_a_missing_repository(self):
+        self.open.side_effect = [failed(404, 100), reply(self.meta), failed(404, 98),
+                                 failed(404, 0), failed(403, 0)]
+        self.assertEqual(self.client.enrich_repo("Owner/Repo"),
+                         {"full_name":"owner/repo", "_not_found":True})
+        self.open.assert_called_once()
+        row = self.client.enrich_repo("Owner/Repo")
+        self.assertIn("enriched_at", row)
+        self.assertNotIn("_not_found", row)
+        self.assertEqual(self.client.warnings, [])
+        self.assertEqual(self.client.enrich_repo("Owner/Repo"), {})
+        self.assertIn("HTTP 403", ' '.join(self.client.warnings))
+
     def test_transient_urlerror_and_5xx_retry_succeed(self):
         self.open.side_effect = [
             URLError("unexpected EOF while reading SSL"),

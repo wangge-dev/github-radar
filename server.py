@@ -93,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(r.configure(body))
             if path.path=='/api/decide':
                 return self.send(r.decide(body['name'],body['status'],body.get('note')))
+            if path.path=='/api/decide-batch':
+                return self.send(r.decide_batch(body['names'],body['status']))
             if path.path in ('/api/block-owner','/api/unblock-owner'):
                 return self.send(r.block(body['owner'],body.get('reason',''),path.path.endswith('/unblock-owner')))
             if path.path=='/api/add':
