@@ -147,3 +147,35 @@ class ScoringRules(unittest.TestCase):
         self.assertEqual(plain,score_repo(repo,[mention],DEFAULTS,today=TODAY))
         self.assertIn('常规 GitHub 公开项目',plain['score_breakdown_json'])
         self.assertNotEqual(plain,score_repo(repo,[mention],DEFAULTS | {'local_library_enabled':True},today=TODAY))
+
+    def test_commercial_wrapper_penalty_without_false_positive(self):
+        wrapper = assess(
+            description='AI video workflow & poster remake tool. Free to use. Example.',
+            stars_total=12000, pushed_at=day(1), has_skill_or_mcp=1,
+            license_spdx='NOASSERTION',
+            signals='Popost itself is free to use. Use Popost-hosted models. Accounts, credits, and cloud projects.',
+        )
+        self.assertFalse(wrapper['is_blocked'])
+        self.assertIn('疑似伪开源/商业收费套壳', wrapper['penalty_reason'])
+        self.assertEqual(wrapper['scores'][8]['score'], 0)
+        self.assertLess(wrapper['score_total'], 65)
+
+        credits_skill = assess(
+            description='Excel data analysis skill. Example.',
+            stars_total=500, pushed_at=day(1), has_skill_or_mcp=1,
+            license_spdx='MIT',
+            signals='Run with --max-credits 50. Paid plan $5/month or top-up packs.',
+        )
+        self.assertIn('疑似伪开源/商业收费套壳', credits_skill['penalty_reason'])
+        self.assertEqual(credits_skill['scores'][8]['score'], 3)
+        self.assertLess(credits_skill['score_total'], 65)
+
+        genuine = assess(
+            description='PDF & OCR table extraction tool. Example. Free to use.',
+            stars_total=80000, pushed_at=day(1), has_skill_or_mcp=1,
+            license_spdx='Apache-2.0',
+            signals='Run locally or self-hosted server. Supports PDF, Word, Excel and OCR.',
+        )
+        self.assertEqual(genuine['penalty_reason'], '')
+        self.assertEqual(genuine['scores'][8]['score'], 5)
+        self.assertGreaterEqual(genuine['score_total'], 85)

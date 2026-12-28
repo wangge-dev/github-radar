@@ -169,12 +169,13 @@ class FetcherTests(unittest.TestCase):
     def test_installers_and_late_requirements(self):
         data = [{"name": "tool-portable.zip"}, {"name": "tool.dmg"}]
         self.open.side_effect = [reply(self.meta), reply({"assets": data}),
-                                 reply("x" * 9000 + "\nrequires multi-GPU\n中文")]
+                                 reply("x" * 9000 + "\nrequires multi-GPU\nPopost-hosted models and accounts, credits\n中文")]
         row = self.client.enrich_repo("owner/repo")
         self.assertEqual(row["has_win_installer"], 1)
         self.assertEqual(row["has_cn_hint"], 1)
         self.assertIn("requires multi-GPU", row["signals"])
-        self.assertLessEqual(len(row["signals"]), 9600)
+        self.assertIn("accounts, credits", row["signals"])
+        self.assertLessEqual(len(row["signals"]), 11000)
 
     def test_no_foreign_host_or_secret_redirect(self):
         self.assertFalse(self.client.enrich_repo("owner/../example.com"))

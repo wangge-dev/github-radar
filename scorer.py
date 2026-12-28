@@ -177,9 +177,24 @@ def deployment(repo, text, multi):
     return 'C', 0, '缺少安装依据，暂按脚本处理，未加分'
 
 
+_GENERIC_HOSTED = {'self-hosted', 'web-hosted', 'locally-hosted', 'local-hosted',
+                   'cloud-hosted', 'github-hosted', 'docker-hosted', 'on-prem-hosted'}
+
+
+def commercial_wrapper_hits(config, text):
+    words = config.get('commercial_wrapper_keywords') or []
+    found = hits(text, words)
+    branded = [m.group(0) for m in re.finditer(r'\b[a-z][a-z0-9]{2,20}-hosted\b', text, re.I)
+               if m.group(0).lower() not in _GENERIC_HOSTED]
+    if branded and re.search(r'\b(?:credits?|billing|pricing|subscription|account|top[\s-]?up)\b|积分|充值|计费|套餐', text, re.I):
+        found.append(branded[0])
+    return list(dict.fromkeys(found))
+
+
 def penalties(config, text, repo, today):
     hard = hits(text, config['hard_blacklist_keywords'])
     soft = hits(text, config['soft_downgrade_keywords'])
+    wrapper = commercial_wrapper_hits(config, text)
     if hits(text, ['template', 'templates', 'prompt library', 'prompts', '模板', '提示词']):
         soft = [word for word in soft if word.lower() != 'awesome']
     if re.search(r'(?:requires?|needs?|必须|需要)\s*(?:at least\s*)?(?:[2-9]|\d{2,})\s*(?:x|×|张|块)?\s*(?:gpus?|a100|h100|显卡)', text, re.I):
@@ -191,8 +206,16 @@ def penalties(config, text, repo, today):
         hard.append('仅有广告且未发现代码语言')
     multi = any(re.search('gpu|多卡', term, re.I) for term in hard)
     if hard:
-        return True, '硬拦截，总分归零。' + '、'.join(hard), multi
-    return False, ('降权 30 分。' + '、'.join(soft)) if soft else '', multi
+        return True, 0, '硬拦截，总分归零。' + '、'.join(hard), multi, wrapper
+    deduct = 0
+    reasons = []
+    if wrapper:
+        deduct += 35
+        reasons.append('疑似伪开源/商业收费套壳（需托管账号或积分扣费），降权 35 分。' + '、'.join(wrapper[:4]))
+    if soft:
+        deduct += 30
+        reasons.append('降权 30 分。' + '、'.join(soft))
+    return False, deduct, '；'.join(reasons), multi, wrapper
 
 
 def score_repo(repo, mentions, config, previous=None, today=None):
@@ -223,9 +246,9 @@ def score_repo(repo, mentions, config, previous=None, today=None):
     signals = repo.get('signals') or ''
     text = ' '.join([main, '' if excerpt in signals else excerpt, signals, repo.get('language') or ''])
     category, priority, terms, match = classify(main, excerpt, config['keyword_groups'])
-    blocked, penalty, multi = penalties(config, text, repo, today)
+    blocked, deduct, penalty, multi, wrapper = penalties(config, text, repo, today)
     if is_profile(repo):
-        blocked, penalty = True, PROFILE_REASON
+        blocked, deduct, penalty = True, 0, PROFILE_REASON
     pushed = repo.get('pushed_at')
     active = recent(pushed, today, 31) and not repo.get('archived')
     stars = repo.get('stars_total') or 0
@@ -309,13 +332,15 @@ def score_repo(repo, mentions, config, previous=None, today=None):
     costs = hits(text, ['paid API', 'API key', '付费', '境外支付', 'credit card', '绑卡', 'GPU', '显卡'])
     free = hits(text, ['free to use', 'free of charge', '免费使用', '无需付费'])
     boundary = f'许可证 {license_id}，商用需核对条款' if licensed else '许可证不明确，商用前需核实'
-    if costs:
+    if wrapper:
+        boundary += '。检出疑似商业托管/积分扣费线索「' + '、'.join(wrapper[:3]) + '」'
+    elif costs:
         boundary += '。核对费用或硬件要求「' + '、'.join(costs) + '」'
     elif free:
         boundary += '。有免费说明，需核对适用范围'
     else:
         boundary += '。费用与联网要求待核对'
-    add('协议与成本清晰度', 3 * licensed + 2 * bool(free and not costs), 5, boundary)
+    add('协议与成本清晰度', 3 * licensed + 2 * bool(free and not costs and not wrapper), 5, boundary)
     total = sum(row['score'] for row in rows)
     early_note = ''
     if known and stars_val < 10 and not watched and not mentions and not rank:
@@ -336,7 +361,7 @@ def score_repo(repo, mentions, config, previous=None, today=None):
     return {
         'tracks_json': json.dumps(tracks), 'primary_category': category, 'category_priority': priority,
         'deploy_tier': tier, 'deploy_reason': deploy,
-        'score_total': 0 if blocked else max(0, total - (30 if penalty else 0)),
+        'score_total': 0 if blocked else max(0, total - deduct),
         'score_breakdown_json': json.dumps(rows, ensure_ascii=False), 'penalty_reason': penalty,
         'wakeup_date': wakeup, 'is_blocked': int(blocked), 'one_liner_zh': summary,
         'target_audience': audience, 'input_output': '建议验证「' + task + '」' if category in RECIPES else task,

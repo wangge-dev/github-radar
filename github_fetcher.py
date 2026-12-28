@@ -391,10 +391,13 @@ class GitHub:
             else:
                 if text:
                     row["readme_excerpt"] = text[:1200]
-                    # Long documents often place deployment requirements after the examples.
-                    snippets = (line[:200] for line in text[8000:].splitlines()
-                                if re.search(r"docker|gpu|显卡|api key|付费|绑卡", line, re.I))
-                    row["signals"] = (text[:8000] + "\n" + "\n".join(snippets))[:9600].strip()
+                    # Long documents often place deployment, pricing, or hosted-account traps after examples.
+                    snippets = (line[:360] for line in text[8000:].splitlines()
+                                if re.search(
+                                    r"docker|gpu|显卡|api key|付费|绑卡|收费|充值|积分|会员|套餐|扣费|"
+                                    r"credit|billing|pricing|subscri|top[\s-]?up|hosted|account|license|commercial",
+                                    line, re.I))
+                    row["signals"] = (text[:8000] + "\n" + "\n".join(snippets))[:11000].strip()
         context = "\n".join([slug, row.get("description", ""), row.get("topics_json", ""), raw or ""])
         for flag, pattern in (
             ("has_cn_hint", r"[\u4e00-\u9fff]{3}|中文|zh[-_]cn"),

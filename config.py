@@ -73,7 +73,8 @@ DEFAULTS = dict(
     wechat_library_db='', wechat_library_articles_dir='', own_account='', peer_accounts=[],
     **template('ai_general'),
     hard_blacklist_keywords='绕过风控|破解|翻墙|账号凭据窃取|灰产|外挂|credential stealer|credential theft|password stealer|bypass risk control|空壳广告库|仅广告无代码|requires multi-gpu|必须多卡|需要多卡 GPU'.split('|'),
-    soft_downgrade_keywords='论文复现|paper reproduction|内核|linux kernel|编译器|compiler|安全运维|security operations|terminal theme|终端美化|娱乐游戏|video game|awesome|chat ui|chatgpt clone'.split('|')
+    soft_downgrade_keywords='论文复现|paper reproduction|内核|linux kernel|编译器|compiler|安全运维|security operations|terminal theme|终端美化|娱乐游戏|video game|awesome|chat ui|chatgpt clone'.split('|'),
+    commercial_wrapper_keywords='max-credits|fee-authorization|buy credits|credit balance|paid credits|free credits|top-up packs|top up credits|hosted parsing|hosted video models|accounts, credits|accounts, billing|pay-per-event|paid plan|subscription plan|积分扣费|点数扣费|购买积分|按次扣费|开通会员|购买套餐'.split('|')
 )
 
 
