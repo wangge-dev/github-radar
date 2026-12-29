@@ -94,7 +94,9 @@ function renderOverview(data) {
   $('#meta').textContent = stamp ? `数据更新 ${stamp}　·　GitHub 剩余请求次数 ${exact(run.rate_limit_remaining)}` : '扫描 GitHub 或贴入仓库链接，挑选值得试用的工具。';
   if (stamp && run.summary_text) $('#meta').append(document.createElement('br'),run.summary_text);
   if (legacy) $('#meta').append(document.createElement('br'),'请重启雷达服务，再刷新页面使用「今日新增」和「已阅」。');
+  const warnStamp = (run?.finished_at || run?.started_at || '').slice(0,16).replace('T',' ');
   $('#warning').hidden = !run?.error_text;
+  $('#warning summary').textContent = warnStamp ? `上次扫描有未完成项（${warnStamp}），查看原因` : '上次扫描有未完成项，查看原因';
   $('#warning pre').textContent = run?.error_text || '';
   $('#kpis').innerHTML = Object.entries(cards).map(([key,label])=>
     `<button data-view="${key}"><span class="line">${label} ${icon(key)}</span><strong>${num(data.stats[key])}</strong></button>`

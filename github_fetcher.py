@@ -17,7 +17,7 @@ OWNER = r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}"
 SLUG = re.compile(rf"({OWNER})/((?!\.{{1,2}}$)[a-zA-Z0-9_.-]{{1,100}})")
 MAX_BYTES = 6 * 1024 * 1024
 REQUEST_TIMEOUT = 18
-RETRY_DELAYS = (0.8, 2.0)
+RETRY_DELAYS = (1.0, 2.5, 5.0)
 RETRYABLE_HTTP = (500, 502, 503, 504)
 NOT_FOUND = object()
 

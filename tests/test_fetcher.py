@@ -122,7 +122,8 @@ class FetcherTests(unittest.TestCase):
 
     def test_failure_recovery_and_missing_optional_resources(self):
         self.open.side_effect = [
-            TimeoutError("dummy-only"), TimeoutError("dummy-only"), TimeoutError("dummy-only"),
+            TimeoutError("dummy-only"), TimeoutError("dummy-only"),
+            TimeoutError("dummy-only"), TimeoutError("dummy-only"),
             reply("<html>"),
             reply(self.meta), failed(404, 50), failed(404, 0),
         ]
@@ -133,7 +134,8 @@ class FetcherTests(unittest.TestCase):
         self.assertEqual(row["stars_total"], 345)
         self.assertNotIn("readme_excerpt", row)
         self.assertEqual(len(self.client.warnings), 2)
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1.0, 2.5, 5.0])
+        self.assertIn("已重试 3 次", self.client.warnings[0])
         self.assertNotIn("dummy-only", str(self.client.warnings))
 
     def test_only_metadata_404_identifies_a_missing_repository(self):
