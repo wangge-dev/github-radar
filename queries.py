@@ -8,13 +8,22 @@ SOURCES = dict(TRENDING_DAILY='GitHub 热榜', TRENDING_WEEKLY='GitHub 热榜',
                OWNER='关注作者', SEARCH='搜索发现', MANUAL='手动收录', DETAIL='GitHub 详情')
 
 
-def this_week(field):
-    return f"substr({field},1,10) BETWEEN date('now','localtime','-6 days') AND date('now','localtime')"
+def this_week(field, aware=False):
+    # pushed_at / latest_release_at 来自 GitHub，是 UTC 时间：先换算到本机
+    # 日期再比窗口，否则凌晨的推送 UTC 日期还是昨天，会被误判出近 7 天。
+    # wakeup_date / snap_date 本就是本机纯日期，直接截取，避免被时区推移。
+    # aware 字段里若混有纯日期/无时区值（旧数据），仍按原日期算。
+    if aware:
+        day = (f"(CASE WHEN {field} GLOB '*Z' OR {field} GLOB '*[+-]??:??' "
+               f"THEN date(datetime({field},'localtime')) ELSE substr({field},1,10) END)")
+    else:
+        day = f"substr({field},1,10)"
+    return f"{day} BETWEEN date('now','localtime','-6 days') AND date('now','localtime')"
 
 
 # A visit by our scanner alone is not activity by the project.
-RELEASE = this_week('latest_release_at')
-ACTIVITY = f"""({this_week('pushed_at')} OR {RELEASE} OR {this_week('wakeup_date')}
+RELEASE = this_week('latest_release_at', aware=True)
+ACTIVITY = f"""({this_week('pushed_at', aware=True)} OR {RELEASE} OR {this_week('wakeup_date')}
     OR EXISTS(SELECT 1 FROM daily_snapshots s WHERE s.repo_full_name=repos.full_name
         AND {this_week('s.snap_date')} AND (s.stars_1d>0 OR s.trending_rank>0)))"""
 

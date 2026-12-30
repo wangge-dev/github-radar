@@ -1,7 +1,7 @@
 """Pure, reproducible selection rules. Scores describe evidence, not a live test."""
 import json
 import re
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 
 
@@ -49,10 +49,20 @@ SPECIFIC_TESTS = {
 }
 
 
-def age(value, today):
+def age(value, today, tz=None):
+    # GitHub 的 pushed_at / published_at 是 UTC 时间（带 Z），today 是本机日期：
+    # 必须先换算到本机时区再取日期，否则凌晨的推送会被算成“昨天/多一天前”，
+    # 近 7/31 天窗口在边界上也会错位。纯日期和无时区时间按原日期算。
     try:
-        return (today - date.fromisoformat(str(value)[:10])).days
-    except ValueError:
+        text = str(value).strip()
+        if len(text) <= 10:
+            day = date.fromisoformat(text)
+        else:
+            # 末尾 Z 转 +00:00，兼容 Python 3.10 及以下的 fromisoformat
+            moment = datetime.fromisoformat(text[:-1] + '+00:00' if text.endswith(('Z', 'z')) else text)
+            day = moment.astimezone(tz).date() if moment.tzinfo else moment.date()
+        return (today - day).days
+    except (ValueError, TypeError):
         return None
 
 

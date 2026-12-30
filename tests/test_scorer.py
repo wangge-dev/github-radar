@@ -1,9 +1,12 @@
 import json
+import os
+import sqlite3
+import time
 import unittest
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 
 from config import DEFAULTS
-from scorer import score_repo
+from scorer import age, recent, score_repo
 
 
 TODAY = date(2026, 12, 24)
@@ -179,3 +182,43 @@ class ScoringRules(unittest.TestCase):
         self.assertEqual(genuine['penalty_reason'], '')
         self.assertEqual(genuine['scores'][8]['score'], 5)
         self.assertGreaterEqual(genuine['score_total'], 85)
+
+
+class TimezoneDates(unittest.TestCase):
+    def test_age_converts_utc_timestamps_to_local_date(self):
+        # GitHub pushed_at 是 UTC：北京时间 12-30 01:00 推送写作
+        # 2026-12-29T17:00:00Z，按本机日期应是“今天”，不是 1 天前
+        cst = timezone(timedelta(hours=8))
+        self.assertEqual(age('2026-12-29T17:00:00Z', date(2026, 12, 30), cst), 0)
+        self.assertEqual(age('2026-12-29T15:59:00Z', date(2026, 12, 30), cst), 1)
+        # 纯日期 / 无时区时间不推移；坏值仍返回 None
+        self.assertEqual(age('2026-12-29', date(2026, 12, 30), cst), 1)
+        self.assertEqual(age('2026-12-29T01:00:00', date(2026, 12, 30), cst), 1)
+        self.assertIsNone(age(None, date(2026, 12, 30), cst))
+        self.assertIsNone(age('not-a-date', date(2026, 12, 30), cst))
+
+    @unittest.skipUnless(hasattr(time, 'tzset'), '需要 tzset 才能固定本机时区')
+    def test_recent_and_this_week_use_local_date(self):
+        import queries
+        old_tz = os.environ.get('TZ')
+        os.environ['TZ'] = 'Asia/Shanghai'
+        time.tzset()
+        try:
+            # 本机 12-24 01:00（UTC 12-23 17:00）：距 12-30 共 6 天，
+            # 应落在近 7 天窗口内，旧的截 UTC 日期写法会误判为 7 天前
+            self.assertTrue(recent('2026-12-23T17:00:00Z', date(2026, 12, 30), 7))
+            day_expr = queries.this_week('pushed_at', aware=True).split(' BETWEEN')[0]
+            conn = sqlite3.connect(':memory:')
+            for value, expected in [('2026-12-23T17:00:00Z', '2026-12-24'),
+                                    ('2026-12-24T01:00:00+08:00', '2026-12-24'),
+                                    ('2026-12-24', '2026-12-24'),
+                                    ('2026-12-24T01:00:00', '2026-12-24')]:
+                got = conn.execute(
+                    f'SELECT {day_expr} FROM (SELECT ? AS pushed_at)', (value,)).fetchone()[0]
+                self.assertEqual(got, expected, value)
+        finally:
+            if old_tz is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = old_tz
+            time.tzset()
